@@ -1,0 +1,5359 @@
+import tkinter as tk
+import shutil
+import urllib.request
+import urllib.error
+from urllib.parse import urlparse, unquote, quote, quote_plus
+import webbrowser,math ,json,operator, ast,  threading, datetime, time, os, subprocess, platform, sys, random, hashlib, hmac, re, tempfile, sqlite3, runpy, uuid
+from tkinter import filedialog, colorchooser, ttk, messagebox, simpledialog
+from PIL import Image, ImageTk
+
+PROJECT_DIRECTORY = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+ASSETS_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "assets")
+
+
+def get_app_data_directory():
+    """Use a writable per-user data folder on each Windows PC."""
+    base = os.environ.get("LOCALAPPDATA")
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    return os.path.join(base, "TkinterOS")
+
+
+APP_DATA_DIRECTORY = os.path.realpath(get_app_data_directory())
+os.makedirs(APP_DATA_DIRECTORY, exist_ok=True)
+USERS_DB_FILE = os.path.join(APP_DATA_DIRECTORY, "users.sqlite3")
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_LOCKOUT_SECONDS = 30
+LOGIN_ATTEMPTS = {}
+desktop_authenticated = False
+desktop_user = None
+desktop_login_gate = {"panel": None, "startup": False}
+recovery_console_window = None
+
+APPS_FOLDER = os.path.join(APP_DATA_DIRECTORY, "apps")
+DOWNLOADS_FOLDER = os.path.join(APP_DATA_DIRECTORY, "downloads")
+os.makedirs(APPS_FOLDER, exist_ok=True)
+os.makedirs(DOWNLOADS_FOLDER, exist_ok=True)
+
+
+def bundled_asset(filename):
+    """Return a path to an optional image shipped in the assets folder."""
+    return os.path.join(ASSETS_DIRECTORY, filename)
+
+
+def managed_file_path(folder, filename):
+    """Return a safe path inside one of this app's managed data folders."""
+    if not isinstance(filename, str) or not filename or filename in (".", ".."):
+        raise ValueError("Invalid file name.")
+    if (os.path.basename(filename) != filename or "/" in filename or "\\" in filename
+            or filename.endswith((" ", "."))
+            or any(ord(char) < 32 or char in '<>:"|?*' for char in filename)):
+        raise ValueError("That file name is not allowed.")
+    reserved = {"CON", "PRN", "AUX", "NUL"}
+    reserved.update(f"COM{number}" for number in range(1, 10))
+    reserved.update(f"LPT{number}" for number in range(1, 10))
+    if filename.split(".", 1)[0].upper() in reserved:
+        raise ValueError("That file name is reserved by Windows.")
+
+    safe_folder = os.path.realpath(folder)
+    safe_path = os.path.realpath(os.path.join(safe_folder, filename))
+    try:
+        if os.path.normcase(os.path.commonpath((APP_DATA_DIRECTORY, safe_folder))) != os.path.normcase(APP_DATA_DIRECTORY):
+            raise ValueError("The managed folder is outside this app's data folder.")
+        if os.path.normcase(os.path.commonpath((safe_folder, safe_path))) != os.path.normcase(safe_folder):
+            raise ValueError("The selected file is outside the app data folder.")
+    except ValueError as exc:
+        raise ValueError("The selected file is outside the app data folder.") from exc
+    return safe_path
+
+def require_https_response(response):
+    """Reject redirects that downgrade a secure download to plain HTTP."""
+    if urlparse(response.geturl()).scheme.casefold() != "https":
+        raise ValueError("The download redirected away from HTTPS and was stopped.")
+def atomic_write_json(path, data, indent=4):
+    """Write JSON through a unique temporary file in the destination folder."""
+    parent = os.path.dirname(os.path.abspath(path))
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                prefix=".tkos-", suffix=".tmp", dir=parent, delete=False) as output:
+            temporary_path = output.name
+            json.dump(data, output, indent=indent)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            try:
+                os.remove(temporary_path)
+            except OSError:
+                pass
+
+UI = {
+    "background": "#f3f6fb",
+    "surface": "#ffffff",
+    "surface_alt": "#f7f9fc",
+    "text": "#1b1b1b",
+    "muted": "#626a73",
+    "border": "#d6dbe1",
+    "accent": "#0078d4",
+    "accent_hover": "#106ebe",
+    "navy": "#202020",
+}
+
+
+def setup_theme(window):
+    """Set a consistent, modern light theme for Tk and ttk widgets."""
+    style = ttk.Style(window)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    style.configure("TFrame", background=UI["background"])
+    style.configure("Surface.TFrame", background=UI["surface"])
+    style.configure("TLabel", background=UI["background"], foreground=UI["text"],
+                    font=("Segoe UI", 10))
+    style.configure("Title.TLabel", font=("Segoe UI", 20, "bold"),
+                    foreground=UI["text"])
+    style.configure("Muted.TLabel", foreground=UI["muted"])
+    style.configure("TButton", font=("Segoe UI", 10), padding=(12, 8),
+                    background=UI["surface"], foreground=UI["text"], borderwidth=0)
+    style.map("TButton", background=[("active", "#e7efff"), ("pressed", "#dbe7ff")],
+              foreground=[("disabled", UI["muted"])])
+    style.configure("Accent.TButton", background=UI["accent"], foreground="white")
+    style.map("Accent.TButton", background=[("active", UI["accent_hover"])],
+              foreground=[("active", "white")])
+    style.configure("TEntry", padding=8, fieldbackground=UI["surface"],
+                    foreground=UI["text"], bordercolor=UI["border"])
+    style.configure("TNotebook", background=UI["background"], borderwidth=0)
+    style.configure("TNotebook.Tab", padding=(14, 9), background="#e4eaf2",
+                    foreground=UI["muted"])
+    style.map("TNotebook.Tab", background=[("selected", UI["surface"])],
+              foreground=[("selected", UI["accent"])])
+    style.configure("Treeview", background=UI["surface"], foreground=UI["text"],
+                    fieldbackground=UI["surface"], rowheight=30)
+    style.configure("Treeview.Heading", background="#e9eef5", foreground=UI["text"],
+                    font=("Segoe UI", 9, "bold"))
+
+    window.option_add("*Font", ("Segoe UI", 10))
+    window.option_add("*Toplevel.background", UI["background"])
+    window.option_add("*Frame.background", UI["background"])
+    window.option_add("*Label.background", UI["background"])
+    window.option_add("*Label.foreground", UI["text"])
+    window.option_add("*Button.background", UI["surface"])
+    window.option_add("*Button.foreground", UI["text"])
+    window.option_add("*Button.activeBackground", "#e7efff")
+    window.option_add("*Button.activeForeground", UI["accent"])
+    window.option_add("*Button.relief", "flat")
+    window.option_add("*Button.borderWidth", 0)
+    window.option_add("*Button.padX", 12)
+    window.option_add("*Button.padY", 7)
+    window.option_add("*Entry.background", UI["surface"])
+    window.option_add("*Entry.foreground", UI["text"])
+    window.option_add("*Entry.insertBackground", UI["text"])
+    window.option_add("*Listbox.background", UI["surface"])
+    window.option_add("*Listbox.foreground", UI["text"])
+    window.option_add("*Listbox.selectBackground", "#dbe7ff")
+    window.option_add("*Listbox.selectForeground", UI["text"])
+    window.option_add("*Text.background", UI["surface"])
+    window.option_add("*Text.foreground", UI["text"])
+    window.option_add("*Text.insertBackground", UI["text"])
+
+def load_image(path, size, fallback_color="#4a90e2"):
+    """Load an image when available, otherwise provide a simple placeholder."""
+    try:
+        with Image.open(path) as source:
+            rgba = source.convert("RGBA")
+        background = Image.new("RGBA", rgba.size, fallback_color)
+        background.alpha_composite(rgba)
+        image = background.convert("RGB")
+    except (OSError, TypeError):
+        image = Image.new("RGB", size, fallback_color)
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+def safe_calculate(expression):
+    """Evaluate basic arithmetic without executing arbitrary Python code."""
+    if len(expression) > 120:
+        raise ValueError("Expression is too long")
+    binary_ops = {ast.Add: operator.add, ast.Sub: operator.sub,
+                  ast.Mult: operator.mul, ast.Div: operator.truediv,
+                  ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+                  ast.Pow: operator.pow}
+    unary_ops = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+    def evaluate(node):
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise ValueError("Number is outside the supported range")
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in binary_ops:
+            left, right = evaluate(node.left), evaluate(node.right)
+            if isinstance(node.op, ast.Pow) and abs(right) > 1000:
+                raise ValueError("Exponent is too large")
+            value = binary_ops[type(node.op)](left, right)
+        elif isinstance(node, ast.UnaryOp) and type(node.op) in unary_ops:
+            value = unary_ops[type(node.op)](evaluate(node.operand))
+        else:
+            raise ValueError("Only basic arithmetic is allowed")
+        if isinstance(value, (int, float)) and abs(value) > 1e100:
+            raise ValueError("Result is too large")
+        return value
+
+    return evaluate(ast.parse(expression, mode="eval"))
+
+# --- Advanced Calculator App ---
+def open_calculator():
+    calc = tk.Toplevel(root)
+    calc.configure(bg="#1e1e1e")  # dark background
+    calc.title("Advanced Calculator")
+    calc.geometry("420x520")
+    calc.resizable(False, False)
+
+    # Modern style
+    style = ttk.Style()
+    style.configure("TEntry", font=("Segoe UI", 24))
+    style.configure("TButton", font=("Segoe UI", 14), padding=10)
+
+    entry = ttk.Entry(calc, width=20, justify="right")
+    entry.grid(row=0, column=0, columnspan=5, pady=15, padx=10, sticky="ew")
+
+    history = tk.Listbox(calc, height=5, width=35, font=("Segoe UI", 12),
+                         bg="#252526", fg="white", highlightthickness=0,
+                         borderwidth=0)
+    history.grid(row=1, column=0, columnspan=5, pady=10, padx=10, sticky="ew")
+
+    def click_button(value): entry.insert(tk.END, value)
+    def clear(): entry.delete(0, tk.END)
+
+    def calculate():
+        try:
+            result = safe_calculate(entry.get())
+            history.insert(tk.END, f"{entry.get()} = {result}")
+            entry.delete(0, tk.END)
+            entry.insert(tk.END, str(result))
+        except Exception:
+            entry.delete(0, tk.END); entry.insert(tk.END, "Error")
+
+    def sqrt():
+        try:
+            value = float(entry.get()); result = math.sqrt(value)
+            history.insert(tk.END, f"√{value} = {result}")
+            entry.delete(0, tk.END); entry.insert(tk.END, str(result))
+        except Exception:
+            entry.delete(0, tk.END); entry.insert(tk.END, "Error")
+
+    def power():
+        try:
+            value = float(entry.get()); result = value ** 2
+            history.insert(tk.END, f"{value}² = {result}")
+            entry.delete(0, tk.END); entry.insert(tk.END, str(result))
+        except Exception:
+            entry.delete(0, tk.END); entry.insert(tk.END, "Error")
+
+    def percent():
+        try:
+            value = float(entry.get()); result = value / 100
+            history.insert(tk.END, f"{value}% = {result}")
+            entry.delete(0, tk.END); entry.insert(tk.END, str(result))
+        except Exception:
+            entry.delete(0, tk.END); entry.insert(tk.END, "Error")
+
+    buttons = [
+        ("7",2,0), ("8",2,1), ("9",2,2), ("/",2,3), ("√",2,4),
+        ("4",3,0), ("5",3,1), ("6",3,2), ("*",3,3), ("x²",3,4),
+        ("1",4,0), ("2",4,1), ("3",4,2), ("-",4,3), ("%",4,4),
+        ("0",5,0), (".",5,1), ("+",5,2), ("=",5,3), ("C",5,4),
+    ]
+
+    for (text, row, col) in buttons:
+        if text == "=": action = calculate
+        elif text == "C": action = clear
+        elif text == "√": action = sqrt
+        elif text == "x²": action = power
+        elif text == "%": action = percent
+        else: action = lambda val=text: click_button(val)
+
+        ttk.Button(calc, text=text, command=action).grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
+
+    # Make grid responsive
+    for i in range(6):
+        calc.rowconfigure(i, weight=1)
+    for j in range(5):
+        calc.columnconfigure(j, weight=1)
+
+#Notepad
+def open_notepad():
+    note = tk.Toplevel(root)
+    note.title("Notepad")
+    note.geometry("700x500")
+
+    editor_frame = tk.Frame(note)
+    editor_frame.pack(fill="both", expand=True)
+    text_area = tk.Text(editor_frame, wrap="word", font=("Consolas", 12), undo=True)
+    scrollbar = tk.Scrollbar(editor_frame, command=text_area.yview)
+    text_area.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    text_area.pack(side="left", fill="both", expand=True)
+    status = tk.Label(note, text="Ready", anchor="w")
+    status.pack(side="bottom", fill="x")
+    current_file = {"path": None}
+
+    def save_file(event=None, save_as=False):
+        path = current_file["path"]
+        if save_as or not path:
+            path = filedialog.asksaveasfilename(
+                parent=note, title="Save text file", defaultextension=".txt",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+            if not path:
+                return "break" if event else None
+            current_file["path"] = path
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as output:
+                output.write(text_area.get("1.0", "end-1c"))
+            note.title(f"Notepad - {os.path.basename(path)}")
+            status.config(text=f"Saved {path}")
+        except OSError as exc:
+            messagebox.showerror("Save failed", str(exc), parent=note)
+        return "break" if event else None
+
+    def open_file(event=None):
+        path = filedialog.askopenfilename(
+            parent=note, title="Open text file",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return "break" if event else None
+        try:
+            with open(path, "r", encoding="utf-8-sig") as source:
+                content = source.read()
+            text_area.delete("1.0", tk.END)
+            text_area.insert("1.0", content)
+            current_file["path"] = path
+            note.title(f"Notepad - {os.path.basename(path)}")
+            status.config(text=f"Opened {path}")
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror("Open failed", str(exc), parent=note)
+        return "break" if event else None
+
+    def new_file(event=None):
+        text_area.delete("1.0", tk.END)
+        current_file["path"] = None
+        note.title("Notepad - Untitled")
+        status.config(text="New file")
+        return "break" if event else None
+
+    menu_bar = tk.Menu(note)
+    file_menu = tk.Menu(menu_bar, tearoff=0)
+    file_menu.add_command(label="New (Ctrl+N)", command=new_file)
+    file_menu.add_command(label="Open (Ctrl+O)", command=open_file)
+    file_menu.add_command(label="Save (Ctrl+S)", command=save_file)
+    file_menu.add_command(label="Save As", command=lambda: save_file(save_as=True))
+    file_menu.add_separator()
+    file_menu.add_command(label="Exit", command=note.destroy)
+    menu_bar.add_cascade(label="File", menu=file_menu)
+
+    edit_menu = tk.Menu(menu_bar, tearoff=0)
+    edit_menu.add_command(label="Undo (Ctrl+Z)", command=lambda: text_area.event_generate("<<Undo>>"))
+    edit_menu.add_command(label="Redo (Ctrl+Y)", command=lambda: text_area.event_generate("<<Redo>>"))
+    edit_menu.add_separator()
+    edit_menu.add_command(label="Cut (Ctrl+X)", command=lambda: text_area.event_generate("<<Cut>>"))
+    edit_menu.add_command(label="Copy (Ctrl+C)", command=lambda: text_area.event_generate("<<Copy>>"))
+    edit_menu.add_command(label="Paste (Ctrl+V)", command=lambda: text_area.event_generate("<<Paste>>"))
+    menu_bar.add_cascade(label="Edit", menu=edit_menu)
+    note.config(menu=menu_bar)
+
+    note.bind("<Control-n>", new_file)
+    note.bind("<Control-o>", open_file)
+    note.bind("<Control-s>", save_file)
+    note.bind("<Control-Shift-S>", lambda event: save_file(event, save_as=True))
+    note.bind("<Control-x>", lambda event: text_area.event_generate("<<Cut>>"))
+    note.bind("<Control-c>", lambda event: text_area.event_generate("<<Copy>>"))
+    note.bind("<Control-v>", lambda event: text_area.event_generate("<<Paste>>"))
+
+# --- Local AI Assistant (Ollama) ---
+def open_local_ai():
+    """Chat with models already installed in the local Ollama app."""
+    window = tk.Toplevel(root)
+    window.state('zoomed')
+    window.title("Local AI Assistant")
+    window.geometry("900x700")
+    window.minsize(700, 520)
+    window.configure(bg=UI["background"])
+
+    tk.Label(window, text="Local AI Assistant", font=("Segoe UI", 20, "bold"),
+             bg=UI["background"], fg=UI["text"]).pack(anchor="w", padx=22, pady=(18, 2))
+    tk.Label(window, text="Choose a model downloaded on this PC and run it with local Ollama.",
+             bg=UI["background"], fg=UI["muted"]).pack(anchor="w", padx=24, pady=(0, 14))
+
+    connection = tk.Frame(window, bg=UI["surface"], padx=14, pady=12)
+    connection.pack(fill="x", padx=18, pady=(0, 12))
+    local_endpoint = "http://127.0.0.1:11434"
+    model_var = tk.StringVar(value="")
+    tk.Label(connection, text="Runtime", bg=UI["surface"], fg=UI["text"]).grid(
+        row=0, column=0, sticky="w", padx=(0, 8), pady=3)
+    tk.Label(connection, text="Ollama · this PC", bg=UI["surface"], fg=UI["text"],
+             font=("Segoe UI", 9, "bold")).grid(
+        row=0, column=1, sticky="w", padx=(0, 14), pady=3)
+    tk.Label(connection, text="Installed model", bg=UI["surface"], fg=UI["text"]).grid(
+        row=0, column=2, sticky="w", padx=(0, 8), pady=3)
+    model_box = ttk.Combobox(connection, textvariable=model_var,
+                             values=(), width=24, state="disabled")
+    model_box.grid(row=0, column=3, sticky="ew", padx=(0, 10), pady=3)
+    connection.columnconfigure(3, weight=1)
+
+    status_var = tk.StringVar(value="Checking for Ollama…")
+    status_label = tk.Label(connection, textvariable=status_var, bg=UI["surface"],
+                            fg=UI["muted"], anchor="w", wraplength=590)
+    status_label.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+    buttons_frame = tk.Frame(connection, bg=UI["surface"])
+    buttons_frame.grid(row=1, column=2, columnspan=2, sticky="e", pady=(7, 0))
+
+    chat_frame = tk.Frame(window, bg=UI["surface"])
+    chat_frame.pack(fill="both", expand=True, padx=18, pady=(0, 12))
+    chat_log = tk.Text(chat_frame, wrap="word", state="disabled", padx=16, pady=14,
+                       font=("Segoe UI", 11), relief="flat", bg=UI["surface"],
+                       fg=UI["text"], insertbackground=UI["text"])
+    scrollbar = ttk.Scrollbar(chat_frame, command=chat_log.yview)
+    chat_log.configure(yscrollcommand=scrollbar.set)
+    chat_log.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+    chat_log.tag_configure("speaker", font=("Segoe UI", 10, "bold"), foreground=UI["accent"])
+    chat_log.tag_configure("error", foreground="#b91c1c")
+
+    prompt_frame = tk.Frame(window, bg=UI["background"])
+    prompt_frame.pack(fill="x", padx=18, pady=(0, 8))
+    prompt_entry = ttk.Entry(prompt_frame)
+    prompt_entry.pack(side="left", fill="x", expand=True, ipady=5)
+    prompt_entry.insert(0, "Message your local AI…")
+    prompt_entry.bind("<FocusIn>", lambda event: prompt_entry.delete(0, tk.END)
+                      if prompt_entry.get() == "Message your local AI…" else None)
+
+    messages = [{"role": "system", "content":
+                 "You are a helpful assistant. Give clear, accurate, concise answers."}]
+    busy = {"value": False}
+    action_buttons = []
+
+    def set_status(message):
+        status_var.set(message)
+
+    def on_ui(callback, *args):
+        def apply_callback():
+            try:
+                if window.winfo_exists():
+                    callback(*args)
+            except tk.TclError:
+                pass
+        try:
+            window.after(0, apply_callback)
+        except tk.TclError:
+            pass
+
+    def add_message(speaker, content, tag="speaker"):
+        chat_log.configure(state="normal")
+        chat_log.insert(tk.END, speaker + "\n", tag)
+        chat_log.insert(tk.END, content + "\n\n")
+        chat_log.configure(state="disabled")
+        chat_log.see(tk.END)
+
+    def request_json(path, payload=None, timeout=30):
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        request = urllib.request.Request(
+            local_endpoint + path,
+            data=data,
+            headers={"Content-Type": "application/json"} if data is not None else {},
+            method="POST" if data is not None else "GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Ollama returned HTTP {exc.code}: {detail or exc.reason}") from exc
+
+    def set_busy(value):
+        busy["value"] = value
+        state = "disabled" if value else "normal"
+        send_button.configure(state=state)
+        for button in action_buttons:
+            button.configure(state=state)
+
+    def start_job(status, worker):
+        if busy["value"]:
+            return False
+        set_busy(True)
+        set_status(status)
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def refresh_models():
+        def worker():
+            try:
+                result = request_json("/api/tags", timeout=15)
+                names = [item.get("name", "") for item in result.get("models", [])
+                         if item.get("name")]
+                def connected():
+                    choices = list(dict.fromkeys(names))
+                    model_box.configure(values=choices,
+                                         state="readonly" if choices else "disabled")
+                    if names:
+                        if model_var.get() not in names:
+                            model_var.set(names[0])
+                        set_status(f"Connected to Ollama on this PC · {len(names)} installed model(s).")
+                    else:
+                        model_var.set("")
+                        set_status("Ollama is running locally, but no models are installed. Install one in Ollama, then refresh.")
+                on_ui(connected)
+            except Exception as exc:
+                on_ui(set_status, f"Can't reach local Ollama at 127.0.0.1:11434 ({exc}). Open Ollama, then refresh.")
+            finally:
+                on_ui(set_busy, False)
+
+        start_job("Looking for models installed in local Ollama…", worker)
+
+    def send_message(event=None):
+        if busy["value"]:
+            return "break" if event else None
+        prompt = prompt_entry.get().strip()
+        model = model_var.get().strip()
+        if not prompt or prompt == "Message your local AI…":
+            return "break" if event else None
+        if not model:
+            messagebox.showwarning("Local AI", "No installed model is selected. Refresh the model list and choose one.", parent=window)
+            return "break" if event else None
+
+        prompt_entry.delete(0, tk.END)
+        add_message("You", prompt)
+        messages.append({"role": "user", "content": prompt})
+        history = [messages[0]] + messages[1:][-12:]
+
+        def worker():
+            try:
+                result = request_json("/api/chat", {
+                    "model": model,
+                    "messages": history,
+                    "stream": False,
+                    "options": {"num_ctx": 4096, "num_predict": 1024},
+                    "keep_alive": "10m",
+                }, timeout=300)
+                answer = result.get("message", {}).get("content", "").strip()
+                if not answer:
+                    answer = "(The model returned an empty response.)"
+                def received():
+                    messages.append({"role": "assistant", "content": answer})
+                    add_message("Local AI", answer)
+                    set_status(f"Ready · {model}")
+                on_ui(received)
+            except Exception as exc:
+                def failed():
+                    if messages and messages[-1].get("role") == "user":
+                        messages.pop()
+                    add_message("Couldn't get a response", str(exc), "error")
+                    set_status("Check that Ollama is running and this model is installed.")
+                on_ui(failed)
+            finally:
+                on_ui(set_busy, False)
+
+        start_job(f"Generating with {model}…", worker)
+        return "break" if event else None
+
+    def new_chat():
+        if busy["value"]:
+            return
+        messages[:] = [messages[0]]
+        chat_log.configure(state="normal")
+        chat_log.delete("1.0", tk.END)
+        chat_log.configure(state="disabled")
+        add_message("Local AI", "Ready. Chat runs with Ollama on this PC using its local API.")
+        set_status("New conversation")
+
+    refresh_button = ttk.Button(buttons_frame, text="Refresh models", command=refresh_models)
+    refresh_button.pack(side="left", padx=(0, 6))
+    action_buttons.append(refresh_button)
+
+    send_button = ttk.Button(prompt_frame, text="Send", style="Accent.TButton", command=send_message)
+    send_button.pack(side="left", padx=(10, 0))
+    prompt_entry.bind("<Return>", send_message)
+    ttk.Button(window, text="New chat", command=new_chat).pack(anchor="e", padx=22, pady=(0, 12))
+    add_message("Local AI", "Ready. Chat runs with Ollama on this PC using its local API.")
+    window.bind("<Control-Return>", send_message)
+    window.after(250, refresh_models)
+
+# File Explorer for files kept inside the app data folders.
+def open_file_explorer():
+    window = tk.Toplevel(root)
+    window.title("File Explorer")
+    window.geometry("850x570")
+    window.minsize(650, 420)
+    window.configure(bg=UI["background"])
+    setup_theme(window)
+
+    toolbar = tk.Frame(window, bg=UI["surface"])
+    toolbar.pack(fill="x", padx=14, pady=(14, 8))
+    location_label = tk.Label(toolbar, text="Home", font=("Segoe UI", 13, "bold"),
+                              bg=UI["surface"], fg=UI["text"])
+    location_label.pack(side="left", padx=(8, 0))
+    ttk.Button(toolbar, text="Refresh", command=lambda: show_folder(current_folder["name"])
+               if current_folder["name"] else show_home()).pack(side="right", padx=4)
+
+    content = tk.Frame(window, bg=UI["background"])
+    content.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+    sidebar = tk.Frame(content, bg=UI["surface"], width=170)
+    sidebar.pack(side="left", fill="y", padx=(0, 10))
+    sidebar.pack_propagate(False)
+    main = tk.Frame(content, bg=UI["surface"])
+    main.pack(side="left", fill="both", expand=True)
+    ttk.Button(sidebar, text="Home", command=lambda: show_home()).pack(fill="x", padx=8, pady=(12, 4))
+    ttk.Button(sidebar, text="Downloads", command=lambda: show_folder("Downloads")).pack(fill="x", padx=8, pady=4)
+    ttk.Button(sidebar, text="Apps", command=lambda: show_folder("Apps")).pack(fill="x", padx=8, pady=4)
+    ttk.Separator(sidebar).pack(fill="x", padx=10, pady=10)
+    tk.Label(sidebar, text="Files stay in this Windows account's TkinterOS folder.", wraplength=140,
+             justify="left", bg=UI["surface"], fg=UI["muted"],
+             font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=4)
+
+    columns = ("name", "type", "size", "modified")
+    listing = ttk.Treeview(main, columns=columns, show="headings", selectmode="browse")
+    for key, label, width in (("name", "Name", 260), ("type", "Type", 100),
+                              ("size", "Size", 100), ("modified", "Date modified", 160)):
+        listing.heading(key, text=label)
+        listing.column(key, width=width, anchor="w")
+    listing.pack(fill="both", expand=True, padx=10, pady=10)
+    item_paths = {}
+    current_folder = {"name": None}
+
+    def show_home():
+        current_folder["name"] = None
+        location_label.config(text="Home")
+        listing.delete(*listing.get_children())
+        item_paths.clear()
+        for name, folder in (("Downloads", DOWNLOADS_FOLDER), ("Apps", APPS_FOLDER)):
+            try:
+                count = sum(1 for entry in os.scandir(folder)
+                            if entry.is_file(follow_symlinks=False))
+            except OSError:
+                count = 0
+            item = listing.insert("", "end", values=(name, "Folder", f"{count} items", ""))
+            item_paths[item] = name
+
+    def show_folder(name):
+        folder = {"Downloads": DOWNLOADS_FOLDER, "Apps": APPS_FOLDER}.get(name)
+        if not folder:
+            show_home()
+            return
+        current_folder["name"] = name
+        location_label.config(text=f"Home  ›  {name}")
+        listing.delete(*listing.get_children())
+        item_paths.clear()
+        try:
+            entries = sorted(os.scandir(folder), key=lambda entry: entry.name.casefold())
+        except OSError as exc:
+            messagebox.showerror("File Explorer", f"Could not read this folder: {exc}", parent=window)
+            return
+        for entry in entries:
+            try:
+                path = managed_file_path(folder, entry.name)
+                if not os.path.isfile(path):
+                    continue
+                stat = os.stat(path, follow_symlinks=False)
+            except (OSError, ValueError):
+                continue
+            extension = os.path.splitext(entry.name)[1].lower()
+            kind = "Python file" if extension == ".py" else (extension[1:].upper() + " file" if extension else "File")
+            size = f"{stat.st_size:,} bytes"
+            modified = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
+            item = listing.insert("", "end", values=(entry.name, kind, size, modified))
+            item_paths[item] = path
+
+    def open_selected(_event=None):
+        selection = listing.selection()
+        if not selection:
+            return
+        path = item_paths.get(selection[0])
+        if path in ("Apps", "Downloads"):
+            show_folder(path)
+            return
+        if not path:
+            return
+        try:
+            path = managed_file_path(os.path.dirname(path), os.path.basename(path))
+            extension = os.path.splitext(path)[1].casefold()
+            if extension in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+                with Image.open(path) as source:
+                    preview_image = ImageTk.PhotoImage(source.convert("RGB").copy())
+                preview = tk.Toplevel(window)
+                preview.title(os.path.basename(path))
+                preview.geometry("720x560")
+                preview.configure(bg=UI["background"])
+                image_label = tk.Label(preview, image=preview_image, bg=UI["background"])
+                image_label.image = preview_image
+                image_label.pack(fill="both", expand=True, padx=12, pady=12)
+            elif extension in {".txt", ".md", ".json", ".csv", ".log", ".html", ".htm", ".xml", ".py"}:
+                if os.path.getsize(path) > 3 * 1024 * 1024:
+                    raise ValueError("Preview is limited to files under 3 MB.")
+                with open(path, "r", encoding="utf-8", errors="replace") as source:
+                    content_text = source.read()
+                preview = tk.Toplevel(window)
+                preview.title("Preview — " + os.path.basename(path))
+                preview.geometry("850x620")
+                preview.configure(bg=UI["background"])
+                tk.Label(preview, text=os.path.basename(path), font=("Segoe UI", 12, "bold"),
+                         bg=UI["background"], fg=UI["text"]).pack(anchor="w", padx=12, pady=(10, 4))
+                if extension == ".py":
+                    tk.Label(preview, text="Source preview only. Use App & File Store to run a trusted Tkinter app.",
+                             bg=UI["background"], fg=UI["muted"]).pack(anchor="w", padx=12, pady=(0, 6))
+                text_view = tk.Text(preview, wrap="none", font=("Consolas", 10),
+                                    bg="#101827", fg="#e2e8f0", insertbackground="white")
+                text_view.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+                text_view.insert("1.0", content_text)
+                text_view.configure(state="disabled")
+            else:
+                messagebox.showinfo("File Explorer", "This file type has no built-in preview.", parent=window)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("File Explorer", f"Could not preview this file: {exc}", parent=window)
+
+    listing.bind("<Double-1>", open_selected)
+    listing.bind("<Return>", open_selected)
+    bottom = tk.Frame(window, bg=UI["background"])
+    bottom.pack(fill="x", padx=14, pady=(0, 12))
+    tk.Label(bottom, text="Project files", bg=UI["background"], fg=UI["muted"]).pack(side="left")
+    ttk.Button(bottom, text="App & File Store", command=open_app_store).pack(side="right")
+    ttk.Button(bottom, text="Open", style="Accent.TButton", command=open_selected).pack(
+        side="right", padx=8)
+    show_home()
+
+
+# Start menu and taskbar panels
+def open_start_menu(search_first=False):
+    menu = tk.Toplevel(root)
+    menu.overrideredirect(True)
+    menu.configure(bg=UI["surface"])
+    menu.update_idletasks()
+    screen_width = max(root.winfo_width(), root.winfo_screenwidth())
+    screen_height = max(root.winfo_height(), root.winfo_screenheight())
+    menu_width = min(560, max(420, screen_width - 24))
+    menu_height = min(630, max(480, screen_height - 86))
+    menu_x = max(12, (screen_width - menu_width) // 2)
+    menu_y = max(8, screen_height - menu_height - 66)
+    menu.geometry(f"{menu_width}x{menu_height}+{menu_x}+{menu_y}")
+    menu.transient(root)
+
+    header = tk.Frame(menu, bg=UI["surface"])
+    header.pack(fill="x", padx=24, pady=(20, 14))
+    tk.Label(header, text="Start", font=("Segoe UI", 20, "bold"),
+             bg=UI["surface"], fg=UI["text"]).pack(side="left")
+    tk.Label(header, text=f"Signed in as {desktop_user or 'Guest'}",
+             font=("Segoe UI", 9), bg=UI["surface"], fg=UI["muted"]).pack(
+                 side="right", pady=(8, 0))
+
+    search = ttk.Entry(menu)
+    placeholder = "Search apps, settings, and tools"
+    search.insert(0, placeholder)
+    search.pack(fill="x", padx=22, pady=(0, 15), ipady=4)
+    grid_heading = tk.Frame(menu, bg=UI["surface"])
+    grid_heading.pack(fill="x", padx=25, pady=(0, 7))
+    tk.Label(grid_heading, text="Pinned", font=("Segoe UI", 11, "bold"),
+             bg=UI["surface"], fg=UI["text"]).pack(side="left")
+    tk.Label(grid_heading, text="Search to find an app", font=("Segoe UI", 9),
+             bg=UI["surface"], fg=UI["muted"]).pack(side="right")
+    app_grid = tk.Frame(menu, bg=UI["surface"])
+    app_grid.pack(fill="both", expand=True, padx=20, pady=(0, 8))
+
+    apps = [
+        ("Local AI Assistant", open_local_ai),
+        ("Task Manager", open_task_manager),
+        ("File Explorer", open_file_explorer),
+        ("Browser", open_browser),
+        ("Calculator", open_calculator),
+        ("Notepad", open_notepad),
+        ("Paint", open_paint),
+        ("Snake Game", open_snake),
+        ("Project Shell", open_cmd),
+        ("System Info", open_pyinfo32),
+        ("Settings", open_settings),
+        ("Security Center", open_security_center),
+        ("App & File Store", open_app_store),
+        ("Amazon", login_screen),
+        ("Power Options", shutdown_mgr),
+    ]
+
+    def launch(action):
+        menu.destroy()
+        action()
+
+    def populate_apps(event=None):
+        for child in app_grid.winfo_children():
+            child.destroy()
+        query = search.get().strip().casefold()
+        if query in ("", placeholder.casefold()):
+            query = ""
+        matches = [item for item in apps if query in item[0].casefold()]
+        for index, (name, action) in enumerate(matches):
+            options = {
+                "text": name,
+                "command": lambda run=action: launch(run),
+                "font": ("Segoe UI", 9), "bg": UI["surface_alt"], "fg": UI["text"],
+                "activebackground": "#e8f3fc", "activeforeground": UI["accent"],
+                "relief": "flat", "bd": 0, "width": 14, "height": 2,
+                "cursor": "hand2", "wraplength": 130,
+            }
+            if name == "Calculator":
+                options.update(image=calculator_menu_image, compound="top", height=4)
+            elif name == "Paint":
+                options.update(image=paint_menu_image, compound="top", height=4)
+            button = tk.Button(app_grid, **options)
+            button.grid(row=index // 3, column=index % 3, sticky="nsew", padx=5, pady=5)
+        for column in range(3):
+            app_grid.columnconfigure(column, weight=1)
+        for row in range(max(1, (len(matches) + 2) // 3)):
+            app_grid.rowconfigure(row, weight=1)
+        if not matches:
+            tk.Label(app_grid, text="No matching apps", bg=UI["surface"],
+                     fg=UI["muted"]).grid(row=0, column=0, columnspan=3, pady=24)
+
+    def clear_placeholder(_event=None):
+        if search.get() == placeholder:
+            search.delete(0, tk.END)
+
+    search.bind("<KeyRelease>", populate_apps)
+    search.bind("<FocusIn>", clear_placeholder)
+    def launch_search_result(_event=None):
+        query = search.get().strip().casefold()
+        if query == placeholder.casefold():
+            return "break"
+        match = next((action for name, action in apps if query in name.casefold()), None)
+        if match:
+            launch(match)
+        elif "setting" in query:
+            launch(open_settings)
+        return "break"
+
+    search.bind("<Return>", launch_search_result)
+    search.bind("<Escape>", lambda _event: menu.destroy())
+    populate_apps()
+
+    footer = tk.Frame(menu, bg="#f1f4f8", height=62)
+    footer.pack(fill="x", side="bottom")
+    footer.pack_propagate(False)
+    account_button = tk.Button(footer, text=f"●  {desktop_user or 'Guest'}",
+                               command=lambda: launch(open_settings), font=("Segoe UI", 10),
+                               bg="#f1f4f8", fg=UI["text"], activebackground="#e5ebf2",
+                               relief="flat", cursor="hand2")
+    account_button.pack(side="left", padx=24, pady=13)
+    power_button = tk.Button(footer, text="⏻", command=lambda: launch(shutdown_mgr),
+                             font=("Segoe UI Symbol", 16), bg="#f1f4f8", fg=UI["text"],
+                             activebackground="#e5ebf2", relief="flat", cursor="hand2")
+    power_button.pack(side="right", padx=24, pady=9)
+    menu.bind("<Escape>", lambda _event: menu.destroy())
+    def close_if_focus_left():
+        try:
+            focused = menu.focus_get()
+            if focused is None or focused.winfo_toplevel() is not menu:
+                menu.destroy()
+        except tk.TclError:
+            pass
+
+    menu.bind("<FocusOut>", lambda _event: menu.after_idle(close_if_focus_left))
+    menu.focus_force()
+    if search_first:
+        clear_placeholder()
+        search.focus_set()
+    return menu
+
+
+quick_setting_states = {"Wi-Fi": True, "Bluetooth": False,
+                        "Airplane mode": False, "Battery saver": False}
+system_panel_state = {"window": None, "kind": None}
+
+
+def close_system_panel():
+    panel = system_panel_state.get("window")
+    system_panel_state.update(window=None, kind=None)
+    if panel is not None:
+        try:
+            panel.destroy()
+        except tk.TclError:
+            pass
+
+
+def toggle_system_panel(kind):
+    if system_panel_state.get("kind") == kind:
+        close_system_panel()
+        return
+    close_system_panel()
+    panel = tk.Toplevel(root)
+    panel.overrideredirect(True)
+    panel.configure(bg=UI["surface"])
+    panel.transient(root)
+    panel_width = 350
+    panel_height = 390 if kind == "quick" else (300 if kind == "calendar" else 350)
+    root.update_idletasks()
+    x = max(8, root.winfo_rootx() + root.winfo_width() - panel_width - 12)
+    y = max(8, root.winfo_rooty() + root.winfo_height() - panel_height - 62)
+    panel.geometry(f"{panel_width}x{panel_height}+{x}+{y}")
+    system_panel_state.update(window=panel, kind=kind)
+
+    body = tk.Frame(panel, bg=UI["surface"], highlightbackground=UI["border"],
+                    highlightthickness=1)
+    body.pack(fill="both", expand=True)
+    title = {"quick": "Quick settings", "calendar": "Date and time",
+             "notifications": "Notifications"}.get(kind, "System")
+    tk.Label(body, text=title, font=("Segoe UI", 16, "bold"),
+             bg=UI["surface"], fg=UI["text"]).pack(anchor="w", padx=20, pady=(18, 12))
+
+    if kind == "quick":
+        tiles = tk.Frame(body, bg=UI["surface"])
+        tiles.pack(fill="x", padx=16)
+
+        def refresh_tiles():
+            for child in tiles.winfo_children():
+                child.destroy()
+            for index, (name, enabled) in enumerate(quick_setting_states.items()):
+                tile = tk.Button(
+                    tiles, text=f"{'●' if enabled else '○'}  {name}", anchor="w",
+                    command=lambda key=name: toggle_setting(key),
+                    font=("Segoe UI", 9), relief="flat", bd=0, cursor="hand2",
+                    bg="#dceeff" if enabled else UI["surface_alt"], fg=UI["text"],
+                    activebackground="#c9e3fb", padx=12, pady=12)
+                tile.grid(row=index // 2, column=index % 2, sticky="ew", padx=4, pady=4)
+            tiles.columnconfigure(0, weight=1)
+            tiles.columnconfigure(1, weight=1)
+
+        def toggle_setting(name):
+            quick_setting_states[name] = not quick_setting_states[name]
+            refresh_tiles()
+
+        refresh_tiles()
+        tk.Label(body, text=f"Volume   72%", font=("Segoe UI", 9),
+                 bg=UI["surface"], fg=UI["text"]).pack(anchor="w", padx=22, pady=(18, 4))
+        tk.Label(body, text="Brightness   80%", font=("Segoe UI", 9),
+                 bg=UI["surface"], fg=UI["text"]).pack(anchor="w", padx=22, pady=(4, 6))
+        tk.Label(body, text="Demo controls only; Windows settings are unchanged.",
+                 font=("Segoe UI", 8), bg=UI["surface"], fg=UI["muted"]).pack(
+                     anchor="w", padx=20, pady=(4, 10))
+        action_row = tk.Frame(body, bg=UI["surface"])
+        action_row.pack(fill="x", padx=16, side="bottom", pady=14)
+        ttk.Button(action_row, text="Settings", command=lambda: (close_system_panel(), open_settings())).pack(side="left")
+        ttk.Button(action_row, text="Lock", command=lambda: (close_system_panel(), lock_desktop())).pack(side="right")
+    elif kind == "calendar":
+        now = datetime.datetime.now()
+        tk.Label(body, text=now.strftime("%A, %B %d, %Y"), font=("Segoe UI", 12),
+                 bg=UI["surface"], fg=UI["muted"]).pack(anchor="w", padx=22, pady=(5, 0))
+        time_label = tk.Label(body, text=now.strftime("%I:%M %p"), font=("Segoe UI", 30),
+                              bg=UI["surface"], fg=UI["text"])
+        time_label.pack(anchor="w", padx=20, pady=(8, 16))
+        tk.Label(body, text="Local desktop time", font=("Segoe UI", 9),
+                 bg=UI["surface"], fg=UI["muted"]).pack(anchor="w", padx=22)
+        ttk.Button(body, text="Open Settings",
+                   command=lambda: (close_system_panel(), open_settings())).pack(
+                       anchor="w", padx=20, pady=18)
+    else:
+        now = datetime.datetime.now()
+        tk.Label(body, text=now.strftime("%A, %B %d"), font=("Segoe UI", 12),
+                 bg=UI["surface"], fg=UI["muted"]).pack(anchor="w", padx=22, pady=(5, 0))
+        tk.Label(body, text=now.strftime("%I:%M %p"), font=("Segoe UI", 30),
+                 bg=UI["surface"], fg=UI["text"]).pack(anchor="w", padx=20, pady=(6, 14))
+        separator = tk.Frame(body, bg=UI["border"], height=1)
+        separator.pack(fill="x", padx=20, pady=8)
+        tk.Label(body, text="You're all caught up", font=("Segoe UI", 12, "bold"),
+                 bg=UI["surface"], fg=UI["text"]).pack(pady=(22, 5))
+        tk.Label(body, text="New app alerts will appear here.", font=("Segoe UI", 9),
+                 bg=UI["surface"], fg=UI["muted"]).pack()
+        ttk.Button(body, text="Open Settings", command=lambda: (close_system_panel(), open_settings())).pack(pady=20)
+
+#Command prompt
+def open_cmd(event=None):
+    cmd_win = tk.Toplevel(root)
+    cmd_win.title("Tkinter Project Shell")
+    cmd_win.geometry("700x400")
+    cmd_win.configure(bg="black")
+
+    output = tk.Text(cmd_win, bg="black", fg="lime", insertbackground="lime",
+                     font=("Consolas", 12), wrap="word")
+    output.pack(fill="both", expand=True)
+    output.insert(tk.END, "Tkinter Project Shell — commands run inside this simulation only.\nType help for commands.\n> ")
+
+    def run_command(event=None):
+        line = output.get("insert linestart", "insert lineend")
+        command = line.partition("> ")[2].strip()
+        output.insert(tk.END, "\n")
+        if command:
+            name, _, argument = command.partition(" ")
+            name, argument = name.casefold(), argument.strip()
+            if name == "help":
+                output.insert(tk.END, "Commands: help, ver, date, time, echo <text>, apps, start <app>, clear, exit\n")
+                output.insert(tk.END, "This project shell does not run Windows commands or scripts.\n")
+            elif name == "ver":
+                output.insert(tk.END, "Tkinter OS Project Shell 1.0 (simulated)\n")
+            elif name == "date":
+                output.insert(tk.END, datetime.datetime.now().strftime("%A, %B %d, %Y\n"))
+            elif name == "time":
+                output.insert(tk.END, datetime.datetime.now().strftime("%I:%M:%S %p\n"))
+            elif name == "echo":
+                output.insert(tk.END, argument + "\n")
+            elif name == "apps":
+                output.insert(tk.END, "Local AI Assistant, Task Manager, File Explorer, Browser, Calculator, Notepad, Paint, Snake Game, Settings, Security Center\n")
+            elif name == "start":
+                app_actions = {
+                    "ai": open_local_ai, "local ai": open_local_ai,
+                    "task manager": open_task_manager, "taskmgr": open_task_manager,
+                    "file explorer": open_file_explorer, "explorer": open_file_explorer,
+                    "files": open_file_explorer,
+                    "browser": open_browser, "calculator": open_calculator, "calc": open_calculator,
+                    "notepad": open_notepad, "paint": open_paint, "settings": open_settings,
+                    "security": open_security_center, "security center": open_security_center,
+                }
+                action = app_actions.get(argument.casefold())
+                if action:
+                    action()
+                else:
+                    output.insert(tk.END, "Choose a built-in app. Type apps to see the list.\n")
+            elif name == "clear":
+                output.delete("1.0", tk.END)
+            elif name == "exit":
+                cmd_win.destroy()
+                return "break"
+            else:
+                output.insert(tk.END, "Unknown project command. Type help. Windows commands are disabled here.\n")
+        output.insert(tk.END, "> ")
+        output.see(tk.END)
+        return "break"
+
+    output.bind("<Return>", run_command)
+
+
+def open_security_center():
+    """Show local account safeguards, diagnostics, and Microsoft Defender actions."""
+    window = tk.Toplevel(root)
+    window.title("Security Center")
+    window.geometry("820x680")
+    window.minsize(700, 560)
+    window.configure(bg=UI["background"])
+
+    tk.Label(window, text="Security Center", font=("Segoe UI", 21, "bold"),
+             bg=UI["background"], fg=UI["text"]).pack(anchor="w", padx=24, pady=(22, 4))
+    tk.Label(window, text="Local account protection, diagnostics, and Defender controls",
+             bg=UI["background"], fg=UI["muted"]).pack(anchor="w", padx=26, pady=(0, 12))
+
+    protections = [
+        ("Desktop sign-in", "The desktop asks for an app-local account. New passwords are 12–128 characters and stored as salted PBKDF2 hashes. Five failed sign-ins trigger a 30-second lockout."),
+        ("Multiple users", "Create the first app account at sign-in, then add accounts from Security Center after confirming your password. Store profiles are keyed by username; these are not Windows accounts."),
+        ("Project shell", "The command window accepts built-in simulation commands only. It cannot run PowerShell, Command Prompt, or arbitrary scripts."),
+        ("Downloads", "Direct downloads require HTTPS and are limited to 25 MB. Files are kept in this Windows account's downloads or apps folders."),
+        ("Project app runtime", "Tkinter Python apps open in project-owned windows. Their code still has your Windows account's permissions; the project runtime is not a security sandbox."),
+        ("Antivirus", "On-demand scans use Microsoft Defender when its Windows PowerShell cmdlets are available. This app is not an antivirus engine and does not provide real-time protection."),
+        ("Local AI", "The assistant connects to Ollama at 127.0.0.1 on this PC. Choose a locally downloaded model to keep inference local."),
+        ("Store payment demo", "The shop does not process payments. Its card form saves only the last four digits, expiry, and name. Do not enter real payment details."),
+    ]
+    card = tk.Frame(window, bg=UI["surface"], highlightthickness=1,
+                    highlightbackground=UI["border"])
+    card.pack(fill="x", padx=22, pady=(0, 10))
+    for title, detail in protections:
+        row = tk.Frame(card, bg=UI["surface"])
+        row.pack(fill="x", padx=16, pady=(10, 0))
+        tk.Label(row, text="✓", font=("Segoe UI", 15, "bold"),
+                 bg=UI["surface"], fg="#15803d").pack(side="left", anchor="n", padx=(0, 10))
+        copy = tk.Frame(row, bg=UI["surface"])
+        copy.pack(side="left", fill="x", expand=True)
+        tk.Label(copy, text=title, font=("Segoe UI", 10, "bold"),
+                 bg=UI["surface"], fg=UI["text"]).pack(anchor="w")
+        tk.Label(copy, text=detail, bg=UI["surface"], fg=UI["muted"],
+                 justify="left", wraplength=720).pack(anchor="w", pady=(2, 0))
+
+    diagnostic_frame = tk.Frame(window, bg=UI["surface"], highlightthickness=1,
+                                highlightbackground=UI["border"])
+    diagnostic_frame.pack(fill="both", expand=True, padx=22, pady=(0, 10))
+    tk.Label(diagnostic_frame, text="Self-diagnostics and Microsoft Defender",
+             font=("Segoe UI", 11, "bold"), bg=UI["surface"], fg=UI["text"]).pack(
+                 anchor="w", padx=14, pady=(10, 4))
+    report = tk.Text(diagnostic_frame, height=7, wrap="word", state="disabled",
+                     font=("Consolas", 9), relief="flat", bg=UI["surface_alt"],
+                     fg=UI["text"], padx=10, pady=8)
+    report.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    report.configure(state="normal")
+    report.insert("1.0", "Run diagnostics to check local account data, app folders, and Defender availability.\n")
+    report.configure(state="disabled")
+
+    def show_report(text):
+        if not window.winfo_exists():
+            return
+        report.configure(state="normal")
+        report.delete("1.0", tk.END)
+        report.insert("1.0", text)
+        report.configure(state="disabled")
+
+    def run_diagnostics_action():
+        show_report("Checking project files and Microsoft Defender…")
+        def worker():
+            try:
+                result = security_diagnostics()
+            except Exception as exc:
+                result = f"Diagnostics could not complete: {exc}"
+            try:
+                window.after(0, lambda text=result: show_report(text))
+            except tk.TclError:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run_scan(scan_kind):
+        if scan_kind == "quick":
+            show_report("Microsoft Defender quick scan requested. Scanning can take a while; review detections in Windows Security.")
+        else:
+            show_report("Microsoft Defender custom scan of this app's apps and downloads folders requested.")
+        def worker():
+            try:
+                result = request_defender_scan(scan_kind)
+            except Exception as exc:
+                result = f"Defender scan could not start: {exc}"
+            try:
+                window.after(0, lambda text=result: show_report(text))
+            except tk.TclError:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    actions = tk.Frame(window, bg=UI["background"])
+    actions.pack(fill="x", padx=22, pady=(0, 12))
+    ttk.Button(actions, text="Run diagnostics", command=run_diagnostics_action).pack(side="left", padx=(0, 6))
+    ttk.Button(actions, text="Defender quick scan", command=lambda: run_scan("quick")).pack(side="left", padx=6)
+    ttk.Button(actions, text="Scan app folders", command=lambda: run_scan("project")).pack(side="left", padx=6)
+    ttk.Button(actions, text="Change password", command=change_current_password).pack(side="left", padx=6)
+    ttk.Button(actions, text="Add user", command=add_local_user).pack(side="left", padx=6)
+
+    footer = tk.Frame(window, bg=UI["background"])
+    footer.pack(fill="x", padx=22, pady=(0, 18))
+    ttk.Button(footer, text="Open App & File Store", command=open_app_store).pack(side="left")
+    ttk.Button(footer, text="Close", command=window.destroy).pack(side="right")
+
+
+def _powershell_executable():
+    if os.name != "nt":
+        raise RuntimeError("Microsoft Defender integration is available only on Windows.")
+    executable = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not executable:
+        candidate = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"),
+                                 "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        if os.path.isfile(candidate):
+            executable = candidate
+    if not executable:
+        raise RuntimeError("Windows PowerShell was not found.")
+    return executable
+
+
+def _run_defender_powershell(script, timeout=30):
+    executable = _powershell_executable()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    result = subprocess.run(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, timeout=timeout, creationflags=flags)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "PowerShell returned an error.").strip()
+        raise RuntimeError(detail[:1200])
+    return result.stdout.strip()
+
+
+def _defender_status():
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) "
+        "{ throw 'Microsoft Defender cmdlets are unavailable.' }; "
+        "Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,"
+        "RealTimeProtectionEnabled,AntivirusSignatureLastUpdated | ConvertTo-Json -Compress"
+    )
+    output = _run_defender_powershell(script)
+    try:
+        status = json.loads(output)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Defender returned an unreadable status response.") from exc
+    if not isinstance(status, dict):
+        raise RuntimeError("Defender returned an unexpected status response.")
+    return status
+
+
+def _powershell_quote(value):
+    return "'" + os.path.abspath(value).replace("'", "''") + "'"
+
+
+def request_defender_scan(scan_kind):
+    if scan_kind == "quick":
+        script = (
+            "$ErrorActionPreference = 'Stop'; "
+            "if (-not (Get-Command Start-MpScan -ErrorAction SilentlyContinue)) "
+            "{ throw 'Microsoft Defender scan cmdlets are unavailable.' }; "
+            "Start-MpScan -ScanType QuickScan; "
+            "Write-Output 'Quick scan command completed. Check Windows Security for findings.'"
+        )
+    elif scan_kind == "project":
+        paths = [folder for folder in (APPS_FOLDER, DOWNLOADS_FOLDER) if os.path.isdir(folder)]
+        if not paths:
+            raise RuntimeError("The project apps and downloads folders are not available.")
+        commands = " ".join(
+            f"Start-MpScan -ScanType CustomScan -ScanPath {_powershell_quote(path)};"
+            for path in paths)
+        script = (
+            "$ErrorActionPreference = 'Stop'; "
+            "if (-not (Get-Command Start-MpScan -ErrorAction SilentlyContinue)) "
+            "{ throw 'Microsoft Defender scan cmdlets are unavailable.' }; "
+            f"{commands} "
+            "Write-Output 'Custom scan commands completed. Check Windows Security for findings.'"
+        )
+    else:
+        raise ValueError("Unsupported Defender scan type.")
+    timeout = 60 * 60 if scan_kind == "quick" else 30 * 60
+    return _run_defender_powershell(script, timeout=timeout)
+
+
+def security_diagnostics():
+    lines = [f"Python: {sys.version.split()[0]} — {'OK' if sys.version_info >= (3, 9) else 'update recommended'}",
+             f"Platform: {platform.platform()}"]
+    try:
+        account_data = load_users()
+        account_rows = [row for row in account_data.values() if isinstance(row, dict)]
+        hashed = sum(bool(row.get("password_hash") and row.get("password_salt")) for row in account_rows)
+        lines.append(f"Account database: OK · {len(account_rows)} account(s), {hashed} salted password hash(es)")
+    except (OSError, ValueError, TypeError) as exc:
+        lines.append(f"Account database: ERROR · {exc}")
+    for label, folder in (("App data folder", APP_DATA_DIRECTORY), ("Apps folder", APPS_FOLDER),
+                          ("Downloads folder", DOWNLOADS_FOLDER)):
+        try:
+            real_folder = os.path.realpath(folder)
+            if not os.path.isdir(real_folder):
+                raise OSError("folder is missing")
+            if os.path.commonpath((APP_DATA_DIRECTORY, real_folder)) != APP_DATA_DIRECTORY:
+                raise OSError("folder resolves outside app data")
+            with tempfile.NamedTemporaryFile(prefix=".tkos-check-", dir=real_folder, delete=True):
+                pass
+            lines.append(f"{label}: OK · exists and writable")
+        except (OSError, ValueError) as exc:
+            lines.append(f"{label}: ERROR · {exc}")
+    try:
+        status = _defender_status()
+        lines.extend(("Microsoft Defender:",
+                      f"  Antivirus enabled: {status.get('AntivirusEnabled', 'Unknown')}",
+                      f"  Real-time protection: {status.get('RealTimeProtectionEnabled', 'Unknown')}",
+                      f"  Security service: {status.get('AMServiceEnabled', 'Unknown')}",
+                      f"  Signatures last updated: {status.get('AntivirusSignatureLastUpdated') or 'Unknown'}"))
+    except (OSError, subprocess.SubprocessError, RuntimeError, json.JSONDecodeError) as exc:
+        lines.append(f"Microsoft Defender: unavailable · {exc}")
+    lines.append("\nDiagnostics are informational. They do not certify the computer as malware-free.")
+    return "\n".join(lines)
+
+
+def change_current_password():
+    username = desktop_user
+    if not username:
+        messagebox.showinfo("Change password", "Sign in to an app account first.", parent=root)
+        return
+    old_password = simpledialog.askstring("Change password", "Current password:", show="*", parent=root)
+    if old_password is None:
+        return
+    new_password = simpledialog.askstring("Change password", "New password (12–128 characters):",
+                                          show="*", parent=root)
+    if new_password is None:
+        return
+    confirm = simpledialog.askstring("Change password", "Confirm new password:", show="*", parent=root)
+    if confirm is None:
+        return
+    if len(new_password) < 12 or len(new_password) > 128:
+        messagebox.showwarning("Change password", "Use a password with 12–128 characters.", parent=root)
+        return
+    if not hmac.compare_digest(new_password.encode("utf-8"), confirm.encode("utf-8")):
+        messagebox.showwarning("Change password", "The new passwords do not match.", parent=root)
+        return
+    users = load_users()
+    user_key = next((name for name in users if isinstance(name, str)
+                     and name.casefold() == username.casefold()), None)
+    record = users.get(user_key) if user_key else None
+    if not isinstance(record, dict):
+        messagebox.showerror("Change password", "The signed-in account could not be found.", parent=root)
+        return
+    valid = False
+    if record.get("password_hash") and record.get("password_salt"):
+        try:
+            _, digest = hash_password(old_password, record["password_salt"])
+            valid = hmac.compare_digest(digest, str(record["password_hash"]))
+        except (TypeError, ValueError):
+            valid = False
+    elif "password" in record:
+        valid = hmac.compare_digest(str(record.get("password", "")).encode("utf-8"),
+                                    old_password.encode("utf-8"))
+    if not valid:
+        messagebox.showerror("Change password", "Current password is incorrect.", parent=root)
+        return
+    salt, digest = hash_password(new_password)
+    record["password_salt"], record["password_hash"] = salt, digest
+    record.pop("password", None)
+    try:
+        save_users(users)
+    except OSError as exc:
+        messagebox.showerror("Change password", f"Could not save the new password: {exc}", parent=root)
+        return
+    messagebox.showinfo("Change password", "Password updated.", parent=root)
+
+
+def add_local_user():
+    """Add another app account only after re-checking the unlocked user's password."""
+    username = desktop_user
+    if not username:
+        messagebox.showinfo("Add user", "Sign in to an app account first.", parent=root)
+        return
+    current_password = simpledialog.askstring(
+        "Add user", f"Confirm the password for {username}:", show="*", parent=root)
+    if current_password is None:
+        return
+    new_username = simpledialog.askstring("Add user", "New username:", parent=root)
+    if new_username is None:
+        return
+    new_username = new_username.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", new_username):
+        messagebox.showwarning("Add user", "Use a 3–32 character username with letters, numbers, dots, dashes, or underscores.", parent=root)
+        return
+    new_password = simpledialog.askstring("Add user", "New password (12–128 characters):",
+                                          show="*", parent=root)
+    if new_password is None:
+        return
+    if len(new_password) < 12 or len(new_password) > 128:
+        messagebox.showwarning("Add user", "Use a password with 12–128 characters.", parent=root)
+        return
+    confirmation = simpledialog.askstring("Add user", "Confirm the new password:", show="*", parent=root)
+    if confirmation is None:
+        return
+    if not hmac.compare_digest(new_password.encode("utf-8"), confirmation.encode("utf-8")):
+        messagebox.showwarning("Add user", "The new passwords do not match.", parent=root)
+        return
+    try:
+        users = load_users()
+        account_key = next((name for name in users if isinstance(name, str)
+                            and name.casefold() == username.casefold()), None)
+        account = users.get(account_key) if account_key else None
+        valid = False
+        if isinstance(account, dict) and account.get("password_hash") and account.get("password_salt"):
+            try:
+                _, digest = hash_password(current_password, account["password_salt"])
+                valid = hmac.compare_digest(digest, str(account["password_hash"]))
+            except (TypeError, ValueError):
+                valid = False
+        elif isinstance(account, dict) and "password" in account:
+            valid = hmac.compare_digest(str(account.get("password", "")).encode("utf-8"),
+                                        current_password.encode("utf-8"))
+        if not valid:
+            messagebox.showerror("Add user", "Current account password is incorrect.", parent=root)
+            return
+        if any(isinstance(name, str) and name.casefold() == new_username.casefold()
+               for name in users):
+            messagebox.showwarning("Add user", "That username already exists.", parent=root)
+            return
+        salt, digest = hash_password(new_password)
+        users[new_username] = {"password_salt": salt, "password_hash": digest,
+                               "balance": 1000, "cards": [], "orders": [], "wishlist": []}
+        save_users(users)
+    except (OSError, ValueError, TypeError) as exc:
+        messagebox.showerror("Add user", f"Could not create the account: {exc}", parent=root)
+        return
+    messagebox.showinfo("Add user", f"Account {new_username} was created. Lock the desktop to sign in as that user.", parent=root)
+
+def open_task_manager():
+    """Show a Windows-style task manager using synthetic project-only activity."""
+    manager = tk.Toplevel(root)
+    manager.title("Task Manager — Project Simulation")
+    manager.geometry("1120x740")
+    manager.minsize(930, 620)
+    manager.configure(bg="#f5f7fb")
+
+    accent = "#0078d4"
+    ink = "#1b1b1b"
+    muted = "#606a75"
+    line = "#e3e8ef"
+    surface = "#ffffff"
+    style = ttk.Style(manager)
+    style.configure("Sim.Treeview", background=surface, foreground=ink,
+                    fieldbackground=surface, rowheight=31, font=("Segoe UI", 9))
+    style.configure("Sim.Treeview.Heading", background="#f3f6fa", foreground=ink,
+                    font=("Segoe UI", 9, "bold"), padding=(8, 8))
+    style.map("Sim.Treeview", background=[("selected", "#dceeff")],
+              foreground=[("selected", ink)])
+
+    tasks = [
+        {"id": "APP-001", "name": "TkinterOS Desktop", "status": "Running",
+         "base_cpu": 4.2, "base_memory": 620, "base_disk": 0.20, "base_network": 1.0,
+         "base_gpu": 0.0, "base_vram": 0},
+        {"id": "APP-002", "name": "Local AI Assistant", "status": "Running",
+         "base_cpu": 8.0, "base_memory": 980, "base_disk": 1.10, "base_network": 5.0,
+         "base_gpu": 26.0, "base_vram": 2600},
+        {"id": "APP-003", "name": "Project AI Connector", "status": "Running",
+         "base_cpu": 3.4, "base_memory": 470, "base_disk": 0.50, "base_network": 2.0,
+         "base_gpu": 17.0, "base_vram": 1700},
+        {"id": "APP-004", "name": "Browser App", "status": "Suspended",
+         "base_cpu": 1.7, "base_memory": 560, "base_disk": 0.25, "base_network": 18.0,
+         "base_gpu": 4.0, "base_vram": 240},
+        {"id": "APP-005", "name": "Notepad", "status": "Suspended",
+         "base_cpu": 0.3, "base_memory": 130, "base_disk": 0.05, "base_network": 0.0,
+         "base_gpu": 0.0, "base_vram": 0},
+        {"id": "APP-006", "name": "Paint Canvas", "status": "Suspended",
+         "base_cpu": 0.8, "base_memory": 280, "base_disk": 0.08, "base_network": 0.0,
+         "base_gpu": 0.0, "base_vram": 0},
+        {"id": "APP-007", "name": "Calculator", "status": "Running",
+         "base_cpu": 0.2, "base_memory": 85, "base_disk": 0.01, "base_network": 0.0,
+         "base_gpu": 0.0, "base_vram": 0},
+        {"id": "APP-008", "name": "App & File Store", "status": "Suspended",
+         "base_cpu": 0.6, "base_memory": 250, "base_disk": 0.12, "base_network": 3.0,
+         "base_gpu": 0.0, "base_vram": 0},
+    ]
+    simulated_capacity = {"cpu_cores": 8, "memory_mb": 16384, "gpu_vram_mb": 8192}
+    resource_specs = {
+        "CPU": {"color": "#0078d4", "caption": "Virtual CPU · 8 simulated cores"},
+        "Memory": {"color": "#107c10", "caption": "Virtual memory · 16 GB simulated"},
+        "Disk": {"color": "#8764b8", "caption": "Project disk activity · simulated"},
+        "Wi-Fi": {"color": "#ca5010", "caption": "Project network activity · simulated"},
+        "GPU": {"color": "#d83b01", "caption": "RTX 5060 · simulated 8 GB VRAM"},
+    }
+    resource_values = {name: 0.0 for name in resource_specs}
+    history = {name: [] for name in resource_specs}
+    extra_details = {name: "" for name in resource_specs}
+    selected_resource = {"name": "CPU"}
+    selected_task = {"id": None}
+    sort_state = {"column": "name", "reverse": False}
+    timer = {"id": None}
+    query_var = tk.StringVar()
+
+    header = tk.Frame(manager, bg=surface, highlightbackground=line, highlightthickness=1)
+    header.pack(fill="x", padx=12, pady=(12, 0))
+    title_block = tk.Frame(header, bg=surface)
+    title_block.pack(side="left", padx=18, pady=12)
+    tk.Label(title_block, text="Task Manager", font=("Segoe UI", 19, "bold"),
+             bg=surface, fg=ink).pack(anchor="w")
+    tk.Label(title_block, text="Project simulation", font=("Segoe UI", 9),
+             bg=surface, fg=muted).pack(anchor="w", pady=(2, 0))
+    simulation_badge = tk.Label(header, text="SIMULATION · NO WINDOWS PROCESS DATA",
+                                font=("Segoe UI", 8, "bold"), bg="#e7f3ff",
+                                fg=accent, padx=10, pady=7)
+    simulation_badge.pack(side="right", padx=18)
+
+    body = tk.Frame(manager, bg="#f5f7fb")
+    body.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+    rail = tk.Frame(body, bg="#f5f7fb", width=184)
+    rail.pack(side="left", fill="y", padx=(0, 10), pady=10)
+    rail.pack_propagate(False)
+    tk.Label(rail, text="PROJECT", font=("Segoe UI", 8, "bold"),
+             bg="#f5f7fb", fg=muted).pack(anchor="w", padx=12, pady=(12, 8))
+    content = tk.Frame(body, bg=surface, highlightbackground=line, highlightthickness=1)
+    content.pack(side="left", fill="both", expand=True, pady=10)
+    processes_page = tk.Frame(content, bg=surface)
+    performance_page = tk.Frame(content, bg=surface)
+    processes_page.place(relwidth=1, relheight=1)
+    performance_page.place(relwidth=1, relheight=1)
+    page_buttons = {}
+
+    def show_page(name):
+        if name == "Processes":
+            processes_page.tkraise()
+        else:
+            performance_page.tkraise()
+        for page_name, button in page_buttons.items():
+            active = page_name == name
+            button.configure(bg="#e5f2fc" if active else "#f5f7fb",
+                             fg=accent if active else ink,
+                             font=("Segoe UI", 10, "bold" if active else "normal"))
+
+    for page_name in ("Processes", "Performance"):
+        button = tk.Button(
+            rail, text=page_name, anchor="w", padx=12, pady=10,
+            font=("Segoe UI", 10), bg="#f5f7fb", fg=ink,
+            activebackground="#e5f2fc", activeforeground=accent,
+            relief="flat", bd=0, cursor="hand2",
+            command=lambda page=page_name: show_page(page))
+        button.pack(fill="x", padx=4, pady=2)
+        page_buttons[page_name] = button
+    tk.Label(rail, text="All values are generated for this project.\n"
+                       "No Windows processes, disk, network, or GPU are queried.",
+             justify="left", wraplength=150, font=("Segoe UI", 8),
+             bg="#f5f7fb", fg=muted).pack(side="bottom", anchor="w", padx=10, pady=12)
+
+    process_header = tk.Frame(processes_page, bg=surface)
+    process_header.pack(fill="x", padx=20, pady=(18, 12))
+    tk.Label(process_header, text="Processes", font=("Segoe UI", 17, "bold"),
+             bg=surface, fg=ink).pack(anchor="w")
+    tk.Label(process_header, text="Simulated tasks belonging to this Tkinter project",
+             bg=surface, fg=muted).pack(anchor="w", pady=(3, 0))
+
+    process_toolbar = tk.Frame(processes_page, bg=surface)
+    process_toolbar.pack(fill="x", padx=20, pady=(0, 10))
+    search_entry = ttk.Entry(process_toolbar, textvariable=query_var, width=34)
+    search_entry.pack(side="left", fill="x", expand=True, ipady=4)
+    task_count_var = tk.StringVar(value="")
+    tk.Label(process_toolbar, textvariable=task_count_var, bg=surface,
+             fg=muted).pack(side="right", padx=(12, 0))
+
+    table_frame = tk.Frame(processes_page, bg=surface)
+    table_frame.pack(fill="both", expand=True, padx=20, pady=(0, 18))
+    columns = ("name", "status", "cpu", "memory", "disk", "network", "task_id")
+    process_table = ttk.Treeview(table_frame, columns=columns, show="headings",
+                                 style="Sim.Treeview", selectmode="browse")
+    headings = {"name": "Name", "status": "Status", "cpu": "CPU",
+                "memory": "Memory", "disk": "Disk", "network": "Network",
+                "task_id": "Project task ID"}
+    widths = {"name": 250, "status": 100, "cpu": 80, "memory": 100,
+              "disk": 95, "network": 105, "task_id": 125}
+
+    def sort_processes(column):
+        if sort_state["column"] == column:
+            sort_state["reverse"] = not sort_state["reverse"]
+        else:
+            sort_state["column"], sort_state["reverse"] = column, False
+        render_processes()
+
+    for column in columns:
+        process_table.heading(column, text=headings[column],
+                              command=lambda key=column: sort_processes(key))
+        process_table.column(column, width=widths[column], stretch=column == "name",
+                             anchor="w" if column in ("name", "status") else "e")
+    process_table.tag_configure("running", foreground=ink)
+    process_table.tag_configure("suspended", foreground="#66717d")
+    process_table.tag_configure("ended", foreground="#9aa3ad")
+    process_table.tag_configure("high", background="#fff1ed")
+    process_table.tag_configure("selected", background="#e5f2fc")
+    table_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=process_table.yview)
+    process_table.configure(yscrollcommand=table_scroll.set)
+    process_table.pack(side="left", fill="both", expand=True)
+    table_scroll.pack(side="right", fill="y")
+
+    performance_header = tk.Frame(performance_page, bg=surface)
+    performance_header.pack(fill="x", padx=20, pady=(18, 12))
+    tk.Label(performance_header, text="Performance", font=("Segoe UI", 17, "bold"),
+             bg=surface, fg=ink).pack(anchor="w")
+    tk.Label(performance_header, text="Live 2D charts from simulated project activity",
+             bg=surface, fg=muted).pack(anchor="w", pady=(3, 0))
+    performance_body = tk.Frame(performance_page, bg=surface)
+    performance_body.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+    resource_rail = tk.Frame(performance_body, bg="#f6f8fb", width=175,
+                             highlightbackground=line, highlightthickness=1)
+    resource_rail.pack(side="left", fill="y", padx=(0, 16))
+    resource_rail.pack_propagate(False)
+    tk.Label(resource_rail, text="RESOURCES", font=("Segoe UI", 8, "bold"),
+             bg="#f6f8fb", fg=muted).pack(anchor="w", padx=12, pady=(12, 6))
+    resource_buttons = {}
+
+    chart_area = tk.Frame(performance_body, bg=surface)
+    chart_area.pack(side="left", fill="both", expand=True)
+    chart_heading = tk.Frame(chart_area, bg=surface)
+    chart_heading.pack(fill="x", pady=(0, 8))
+    resource_title_var = tk.StringVar(value="CPU")
+    resource_caption_var = tk.StringVar(value="Virtual CPU · 8 simulated cores")
+    resource_value_var = tk.StringVar(value="0%")
+    tk.Label(chart_heading, textvariable=resource_title_var,
+             font=("Segoe UI", 15, "bold"), bg=surface, fg=ink).pack(anchor="w")
+    tk.Label(chart_heading, textvariable=resource_caption_var,
+             font=("Segoe UI", 9), bg=surface, fg=muted).pack(anchor="w", pady=(2, 0))
+    tk.Label(chart_heading, textvariable=resource_value_var,
+             font=("Segoe UI", 28, "bold"), bg=surface, fg=accent).pack(anchor="w", pady=(8, 2))
+    graph = tk.Canvas(chart_area, bg="#fbfdff", highlightthickness=1,
+                      highlightbackground=line, height=350)
+    graph.pack(fill="both", expand=True)
+    graph_info_var = tk.StringVar(value="Generated sample values · updates every second")
+    tk.Label(chart_area, textvariable=graph_info_var, bg=surface,
+             fg=muted, anchor="w").pack(fill="x", pady=(8, 0))
+
+    def all_tasks():
+        return {task["id"]: task for task in tasks}
+
+    def simulate_tick():
+        for task in tasks:
+            status = task["status"]
+            if status == "Running":
+                cpu_base = task["base_cpu"]
+                task["cpu"] = max(0.0, cpu_base + random.uniform(-cpu_base * 0.55 - 0.25,
+                                                                  cpu_base * 0.65 + 0.5))
+                task["memory"] = max(0.0, task["base_memory"] * random.uniform(0.96, 1.045))
+                task["disk"] = max(0.0, task["base_disk"] * random.uniform(0.15, 1.8))
+                task["network"] = max(0.0, task["base_network"] * random.uniform(0.2, 1.6))
+                task["gpu"] = max(0.0, task["base_gpu"] + random.uniform(-4.0, 5.0)) if task["base_gpu"] else 0.0
+                task["vram"] = task["base_vram"]
+            elif status == "Suspended":
+                task["cpu"] = task["disk"] = task["network"] = task["gpu"] = task["vram"] = 0.0
+                task["memory"] = task["base_memory"] * 0.34
+            else:
+                task["cpu"] = task["memory"] = task["disk"] = task["network"] = task["gpu"] = task["vram"] = 0.0
+
+        running = [task for task in tasks if task["status"] == "Running"]
+        cpu_value = min(100.0, sum(task["cpu"] for task in running) + random.uniform(0.5, 3.2))
+        memory_used = min(simulated_capacity["memory_mb"],
+                          1250 + sum(task["memory"] for task in tasks))
+        memory_value = memory_used / simulated_capacity["memory_mb"] * 100
+        disk_rate = sum(task["disk"] for task in running) + random.uniform(0.05, 0.7)
+        disk_value = min(100.0, 5.0 + disk_rate * 12.0)
+        down_rate = sum(task["network"] for task in running) * random.uniform(0.62, 1.18)
+        up_rate = sum(task["network"] for task in running) * random.uniform(0.12, 0.38)
+        wifi_value = min(100.0, (down_rate + up_rate) / 2.2)
+        gpu_value = min(100.0, sum(task["gpu"] for task in running) + random.uniform(0.0, 4.0))
+        gpu_memory = min(simulated_capacity["gpu_vram_mb"],
+                         sum(task["vram"] for task in running))
+        resource_values.update({"CPU": cpu_value, "Memory": memory_value,
+                                "Disk": disk_value, "Wi-Fi": wifi_value, "GPU": gpu_value})
+        extra_details.update({
+            "CPU": f"{cpu_value:.1f}% · {simulated_capacity['cpu_cores']} simulated cores",
+            "Memory": f"{memory_used / 1024:.1f} GB used of 16.0 GB simulated",
+            "Disk": f"{disk_rate:.2f} MB/s project disk activity",
+            "Wi-Fi": f"↓ {down_rate:.0f} KB/s · ↑ {up_rate:.0f} KB/s simulated",
+            "GPU": f"RTX 5060 · {gpu_memory / 1024:.1f} / 8.0 GB simulated VRAM",
+        })
+        for name in resource_specs:
+            history[name].append(resource_values[name])
+            del history[name][:-60]
+
+    def render_processes():
+        query = query_var.get().strip().casefold()
+        rows = []
+        for task in tasks:
+            if query and query not in task["name"].casefold() and query not in task["id"].casefold():
+                continue
+            rows.append(task)
+        key_name = sort_state["column"]
+        if key_name in ("cpu", "memory", "disk", "network"):
+            rows.sort(key=lambda task: task.get(key_name, 0.0), reverse=sort_state["reverse"])
+        elif key_name == "task_id":
+            rows.sort(key=lambda task: task["id"], reverse=sort_state["reverse"])
+        else:
+            rows.sort(key=lambda task: task["name"].casefold(), reverse=sort_state["reverse"])
+        process_table.delete(*process_table.get_children())
+        for task in rows:
+            tags = [task["status"].casefold()]
+            if task["status"] == "Running" and task.get("cpu", 0.0) >= 25:
+                tags.append("high")
+            process_table.insert("", tk.END, iid=task["id"], values=(
+                task["name"], task["status"], f"{task.get('cpu', 0.0):.1f}%",
+                f"{task.get('memory', 0.0):.0f} MB",
+                f"{task.get('disk', 0.0):.2f} MB/s",
+                f"{task.get('network', 0.0):.0f} KB/s", task["id"]), tags=tuple(tags))
+        task_count_var.set(f"{len(rows)} project tasks · simulation only")
+        if selected_task["id"] in all_tasks() and process_table.exists(selected_task["id"]):
+            process_table.selection_set(selected_task["id"])
+
+    def selected_task_changed(event=None):
+        selection = process_table.selection()
+        selected_task["id"] = selection[0] if selection else None
+        task = all_tasks().get(selected_task["id"])
+        if task:
+            end_button.configure(state="normal" if task["status"] != "Ended" else "disabled")
+            start_button.configure(state="normal" if task["status"] != "Running" else "disabled")
+        else:
+            end_button.configure(state="disabled")
+            start_button.configure(state="disabled")
+
+    def end_simulated_task():
+        task = all_tasks().get(selected_task["id"])
+        if not task or task["status"] == "Ended":
+            return
+        if not messagebox.askyesno(
+                "End simulated task",
+                f"End {task['name']} in this project simulation?\n\n"
+                "This changes the simulated list only. It will not close a Windows app.",
+                parent=manager):
+            return
+        task["status"] = "Ended"
+        render_processes()
+        selected_task_changed()
+
+    def start_simulated_task():
+        task = all_tasks().get(selected_task["id"])
+        if not task or task["status"] == "Running":
+            return
+        task["status"] = "Running"
+        render_processes()
+        selected_task_changed()
+
+    def add_simulated_task():
+        name = simpledialog.askstring("Add simulated task", "Project task name:", parent=manager)
+        if not name or not name.strip():
+            return
+        number = max([int(task["id"].split("-")[-1]) for task in tasks] + [0]) + 1
+        tasks.append({"id": f"APP-{number:03d}", "name": name.strip(), "status": "Running",
+                      "base_cpu": random.uniform(0.5, 5.0), "base_memory": random.randint(90, 500),
+                      "base_disk": random.uniform(0.02, 0.25), "base_network": random.uniform(0, 2),
+                      "base_gpu": 0.0, "base_vram": 0,
+                      "cpu": 0.0, "memory": 0.0, "disk": 0.0, "network": 0.0,
+                      "gpu": 0.0, "vram": 0})
+        render_processes()
+        selected_task["id"] = f"APP-{number:03d}"
+        process_table.selection_set(selected_task["id"])
+        selected_task_changed()
+
+    def update_resource_display():
+        name = selected_resource["name"]
+        spec = resource_specs[name]
+        resource_title_var.set(name)
+        resource_caption_var.set(spec["caption"])
+        resource_value_var.set(f"{resource_values[name]:.0f}%")
+        graph_info_var.set(extra_details[name] + " · synthetic samples only")
+        for resource_name, button in resource_buttons.items():
+            active = resource_name == name
+            button.configure(bg="#e5f2fc" if active else "#f6f8fb",
+                             fg=accent if active else ink,
+                             font=("Segoe UI", 9, "bold" if active else "normal"))
+
+    def select_resource(name):
+        selected_resource["name"] = name
+        update_resource_display()
+        draw_graph()
+
+    def draw_graph(event=None):
+        graph.delete("all")
+        width = max(graph.winfo_width(), 300)
+        height = max(graph.winfo_height(), 180)
+        left, top, right, bottom = 54, 22, width - 18, height - 36
+        plot_width, plot_height = right - left, bottom - top
+        if plot_width <= 0 or plot_height <= 0:
+            return
+        for percent in (0, 25, 50, 75, 100):
+            y = bottom - percent / 100 * plot_height
+            graph.create_line(left, y, right, y, fill="#e5eaf0", width=1)
+            graph.create_text(left - 9, y, text=f"{percent}%", anchor="e",
+                              fill="#687381", font=("Segoe UI", 8))
+        for fraction, label in zip((0, .25, .5, .75, 1),
+                                   ("60s ago", "45s", "30s", "15s", "Now")):
+            x = left + fraction * plot_width
+            graph.create_line(x, top, x, bottom, fill="#f0f3f7", width=1)
+            graph.create_text(x, bottom + 17, text=label, anchor="center",
+                              fill="#687381", font=("Segoe UI", 8))
+        name = selected_resource["name"]
+        samples = history[name]
+        color = resource_specs[name]["color"]
+        if not samples:
+            return
+        step = plot_width / 59
+        points = []
+        for index, value in enumerate(samples):
+            x = right - (len(samples) - 1 - index) * step
+            y = bottom - max(0.0, min(float(value), 100.0)) / 100 * plot_height
+            points.extend((x, y))
+        if len(samples) > 1:
+            area = [points[0], bottom] + points + [points[-2], bottom]
+            graph.create_polygon(*area, fill="#e7f3ff", outline="")
+            graph.create_line(*points, fill=color, width=2.5, smooth=True)
+        else:
+            graph.create_oval(points[0] - 3, points[1] - 3,
+                              points[0] + 3, points[1] + 3, fill=color, outline=color)
+
+    for name, spec in resource_specs.items():
+        button = tk.Button(
+            resource_rail, text=f"{name}    0%", anchor="w", padx=11, pady=10,
+            font=("Segoe UI", 9), bg="#f6f8fb", fg=ink,
+            activebackground="#e5f2fc", activeforeground=accent,
+            relief="flat", bd=0, cursor="hand2",
+            command=lambda resource=name: select_resource(resource))
+        button.pack(fill="x", padx=5, pady=2)
+        resource_buttons[name] = button
+
+    action_bar = tk.Frame(header, bg=surface)
+    action_bar.pack(side="right", padx=(0, 12))
+    new_button = ttk.Button(action_bar, text="Add simulated task", command=add_simulated_task)
+    new_button.pack(side="left", padx=(0, 6))
+    start_button = ttk.Button(action_bar, text="Start task", command=start_simulated_task,
+                              state="disabled")
+    start_button.pack(side="left", padx=(0, 6))
+    end_button = ttk.Button(action_bar, text="End task", command=end_simulated_task,
+                            style="Accent.TButton", state="disabled")
+    end_button.pack(side="left")
+
+    process_table.bind("<<TreeviewSelect>>", selected_task_changed)
+    query_var.trace_add("write", lambda *_: render_processes())
+    graph.bind("<Configure>", draw_graph)
+
+    def update_simulation():
+        if not manager.winfo_exists():
+            return
+        simulate_tick()
+        render_processes()
+        for name, button in resource_buttons.items():
+            button.configure(text=f"{name}    {resource_values[name]:.0f}%")
+        update_resource_display()
+        draw_graph()
+        status_text.set(f"Simulation running · updated {datetime.datetime.now().strftime('%I:%M:%S %p')}")
+        timer["id"] = manager.after(1000, update_simulation)
+
+    def refresh_simulation(event=None):
+        if timer["id"] is not None:
+            try:
+                manager.after_cancel(timer["id"])
+            except tk.TclError:
+                pass
+            timer["id"] = None
+        update_simulation()
+        return "break" if event else None
+
+    status_text = tk.StringVar(value="Simulation ready")
+    tk.Label(manager, textvariable=status_text, bg="#f5f7fb", fg=muted,
+             anchor="w", font=("Segoe UI", 8)).pack(fill="x", padx=20, pady=(0, 9))
+
+    def close_manager():
+        if timer["id"] is not None:
+            try:
+                manager.after_cancel(timer["id"])
+            except tk.TclError:
+                pass
+        manager.destroy()
+
+    manager.protocol("WM_DELETE_WINDOW", close_manager)
+    manager.bind("<F5>", refresh_simulation)
+    manager.bind("<Control-Delete>", lambda event: end_simulated_task())
+    show_page("Processes")
+    simulate_tick()
+    render_processes()
+    update_resource_display()
+    manager.after(150, draw_graph)
+    timer["id"] = manager.after(1000, update_simulation)
+def shutdown(event=None):
+    # Create a fullscreen black window
+    shut_win = tk.Toplevel(root)
+    shut_win.attributes("-fullscreen", True)   # full screen
+    shut_win.configure(bg="black")
+
+    tk.Label(shut_win, text="Shutting down...", fg="white", bg="black",
+             font=("Consolas", 40)).pack(expand=True)
+
+    shut_win.after(2000, root.quit)
+#Paint App
+def open_paint():
+    paint_win = tk.Toplevel(root)
+    paint_win.title("Tkinter Paint")
+    paint_win.geometry("800x600")
+    paint_win.configure(bg=UI["background"])
+
+    canvas = tk.Canvas(paint_win, bg="white", width=780, height=500)
+    canvas.pack(pady=10)
+
+    brush_color = "black"
+    brush_size = 5
+    current_tool = "brush"
+    start_x, start_y = None, None
+    shape_id = None
+
+    def choose_color():
+        nonlocal brush_color
+        color = colorchooser.askcolor(parent=paint_win)[1]
+        if color:
+            brush_color = color
+
+    def clear_canvas():
+        canvas.delete("all")
+
+    # --- Freehand brush ---
+    def paint(event):
+        if current_tool == "brush":
+            x1, y1 = (event.x - brush_size), (event.y - brush_size)
+            x2, y2 = (event.x + brush_size), (event.y + brush_size)
+            canvas.create_oval(x1, y1, x2, y2, fill=brush_color, outline=brush_color)
+
+    # --- Shapes ---
+    def start_shape(event):
+        nonlocal start_x, start_y, shape_id
+        start_x, start_y = event.x, event.y
+
+        if current_tool == "line":
+            shape_id = canvas.create_line(start_x, start_y, event.x, event.y,
+                                          fill=brush_color, width=brush_size)
+
+        elif current_tool == "rectangle":
+            shape_id = canvas.create_rectangle(start_x, start_y, event.x, event.y,
+                                               outline=brush_color, width=brush_size)
+
+        elif current_tool in ["oval", "circle"]:
+            shape_id = canvas.create_oval(start_x, start_y, event.x, event.y,
+                                          outline=brush_color, width=brush_size)
+
+        elif current_tool == "star":
+            x, y = start_x, start_y
+            points = [x, y-30, x+10, y-10, x+30, y-10,
+                      x+15, y+5, x+20, y+30,
+                      x, y+15, x-20, y+30,
+                      x-15, y+5, x-30, y-10,
+                      x-10, y-10]
+            shape_id = canvas.create_polygon(points, outline=brush_color,
+                                             fill="", width=brush_size)
+
+        elif current_tool == "parallelogram":
+            shape_id = canvas.create_polygon(start_x, start_y,
+                                             start_x+60, start_y,
+                                             start_x+100, start_y+40,
+                                             start_x+40, start_y+40,
+                                             outline=brush_color, fill="", width=brush_size)
+
+        elif current_tool == "rhombus":
+            shape_id = canvas.create_polygon(start_x, start_y-40,
+                                             start_x+40, start_y,
+                                             start_x, start_y+40,
+                                             start_x-40, start_y,
+                                             outline=brush_color, fill="", width=brush_size)
+
+        elif current_tool == "bucket":
+            canvas.create_rectangle(0, 0, 780, 500, fill=brush_color, outline=brush_color)
+
+    def draw_shape(event):
+        nonlocal shape_id
+        if shape_id:
+            if current_tool == "line":
+                canvas.coords(shape_id, start_x, start_y, event.x, event.y)
+            elif current_tool in ["rectangle", "oval", "circle"]:
+                canvas.coords(shape_id, start_x, start_y, event.x, event.y)
+
+    def finish_shape(event):
+        nonlocal shape_id
+        shape_id = None
+
+    # Bindings
+    canvas.bind("<B1-Motion>", paint)
+    canvas.bind("<ButtonPress-1>", start_shape)
+    canvas.bind("<B1-Motion>", draw_shape, add="+")
+    canvas.bind("<ButtonRelease-1>", finish_shape)
+
+    # Toolbar
+    toolbar = tk.Frame(paint_win, bg=UI["background"])
+    toolbar.pack(fill="x")
+
+    tk.Button(toolbar, text="Brush", command=lambda: set_tool("brush")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Line", command=lambda: set_tool("line")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Rectangle", command=lambda: set_tool("rectangle")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Oval", command=lambda: set_tool("oval")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Circle", command=lambda: set_tool("circle")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Star", command=lambda: set_tool("star")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Parallelogram", command=lambda: set_tool("parallelogram")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Rhombus", command=lambda: set_tool("rhombus")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Bucket", command=lambda: set_tool("bucket")).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Choose Color", command=choose_color).pack(side="left", padx=5, pady=5)
+    tk.Button(toolbar, text="Clear", command=clear_canvas).pack(side="left", padx=5, pady=5)
+
+    def set_tool(tool):
+        nonlocal current_tool
+        current_tool = tool
+# App Store
+def open_app_store():
+    """A Windows Store-inspired catalog for public Python projects and HTTPS downloads."""
+    window = tk.Toplevel(root)
+    window.title("App Store")
+    window.geometry("1080x740")
+    window.minsize(900, 600)
+    window.configure(bg="#f4f7fb")
+
+    colors = {"bg": "#f4f7fb", "card": "#ffffff", "soft": "#f8fafc",
+              "text": "#17202c", "muted": "#667384", "line": "#e1e7ef",
+              "blue": "#2563eb", "blue_dark": "#1d4ed8", "blue_soft": "#e8f0ff",
+              "green": "#16804a", "red": "#b42318"}
+    page_name = {"value": "Home"}
+    repos = []
+    files = []
+    library_box = {"widget": None}
+    repo_box = {"widget": None}
+    status = tk.StringVar(value="Ready. Downloads are saved inside this app's data folder.")
+
+    def button(parent, label, command, primary=False, compact=False):
+        return tk.Button(parent, text=label, command=command, cursor="hand2",
+                         bg=colors["blue"] if primary else colors["card"],
+                         fg="white" if primary else colors["text"],
+                         activebackground=colors["blue_dark"] if primary else colors["blue_soft"],
+                         activeforeground="white" if primary else colors["text"],
+                         relief="flat", bd=0, padx=12 if compact else 15,
+                         pady=6 if compact else 9,
+                         font=("Segoe UI", 9, "bold" if primary else "normal"))
+
+    def card(parent):
+        return tk.Frame(parent, bg=colors["card"], highlightbackground=colors["line"],
+                        highlightthickness=1)
+
+    def set_status(text, color=None):
+        try:
+            status_label.configure(text=text, fg=color or colors["muted"])
+        except tk.TclError:
+            pass
+
+    def ui(callback):
+        try:
+            window.after(0, callback)
+        except tk.TclError:
+            pass
+
+    header = tk.Frame(window, bg=colors["card"], highlightbackground=colors["line"],
+                      highlightthickness=1)
+    header.pack(fill="x")
+    title_row = tk.Frame(header, bg=colors["card"])
+    title_row.pack(fill="x", padx=20, pady=(12, 7))
+    tk.Label(title_row, text="APP STORE", font=("Segoe UI", 17, "bold"),
+             bg=colors["card"], fg=colors["blue"]).pack(side="left", padx=(0, 20))
+    search = tk.Entry(title_row, font=("Segoe UI", 10), relief="solid", bd=1)
+    search.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
+    search.insert(0, "Search public apps on GitHub")
+    search.bind("<FocusIn>", lambda _e: search.delete(0, tk.END)
+                if search.get() == "Search public apps on GitHub" else None)
+    search.bind("<Return>", lambda _e: search_apps())
+    button(title_row, "Search", lambda: search_apps(), True).pack(side="left")
+    button(title_row, "Check internet", lambda: test_connection(), compact=True).pack(side="left", padx=(8, 0))
+
+    link_row = tk.Frame(header, bg=colors["card"])
+    link_row.pack(fill="x", padx=20, pady=(0, 11))
+    tk.Label(link_row, text="Download link", font=("Segoe UI", 9, "bold"),
+             bg=colors["card"], fg=colors["muted"]).pack(side="left", padx=(0, 10))
+    link = tk.Entry(link_row, font=("Segoe UI", 10), relief="solid", bd=1)
+    link.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+    link.bind("<Return>", lambda _e: download_link())
+    button(link_row, "Download", download_link, True, True).pack(side="left")
+
+    body = tk.Frame(window, bg=colors["bg"])
+    body.pack(fill="both", expand=True)
+    sidebar = tk.Frame(body, bg=colors["card"], width=178,
+                       highlightbackground=colors["line"], highlightthickness=1)
+    sidebar.pack(side="left", fill="y")
+    sidebar.pack_propagate(False)
+    content = tk.Frame(body, bg=colors["bg"])
+    content.pack(side="left", fill="both", expand=True)
+    status_label = tk.Label(window, textvariable=status, anchor="w",
+                            bg=colors["card"], fg=colors["muted"],
+                            font=("Segoe UI", 9), padx=16, pady=7,
+                            highlightbackground=colors["line"], highlightthickness=1)
+    status_label.pack(fill="x", side="bottom")
+
+    tk.Label(sidebar, text="BROWSE", font=("Segoe UI", 8, "bold"),
+             bg=colors["card"], fg=colors["muted"]).pack(anchor="w", padx=15, pady=(17, 7))
+    nav = {}
+    for label in ("Home", "Apps", "Downloads"):
+        b = tk.Button(sidebar, text="   " + label, anchor="w", cursor="hand2",
+                      relief="flat", bd=0, padx=12, pady=10,
+                      bg=colors["card"], fg=colors["text"],
+                      activebackground=colors["blue_soft"],
+                      command=lambda value=label: show_page(value))
+        b.pack(fill="x", padx=8, pady=2)
+        nav[label] = b
+    tk.Frame(sidebar, bg=colors["line"], height=1).pack(fill="x", padx=13, pady=12)
+    tk.Label(sidebar, text="CATEGORIES", font=("Segoe UI", 8, "bold"),
+             bg=colors["card"], fg=colors["muted"]).pack(anchor="w", padx=15, pady=(0, 6))
+    for label, term in (("Games", "python tkinter game"), ("Utilities", "python tkinter utility"),
+                        ("Learning", "python learning app")):
+        button(sidebar, label, lambda query=term: category_search(query), compact=True).pack(
+            fill="x", padx=10, pady=3)
+    tk.Frame(sidebar, bg=colors["line"], height=1).pack(fill="x", padx=13, pady=12)
+    tk.Label(sidebar, text="DOWNLOADS STAY IN", font=("Segoe UI", 8, "bold"),
+             bg=colors["card"], fg=colors["muted"]).pack(anchor="w", padx=13)
+    tk.Label(sidebar, text=APP_DATA_DIRECTORY, wraplength=150, justify="left",
+             font=("Segoe UI", 8), bg=colors["card"], fg=colors["muted"]).pack(
+                 anchor="w", padx=13, pady=(4, 8))
+
+    def clear_content():
+        for child in content.winfo_children():
+            child.destroy()
+
+    def show_page(name):
+        page_name["value"] = name
+        for label, item in nav.items():
+            selected = label == name
+            item.configure(bg=colors["blue_soft"] if selected else colors["card"],
+                           fg=colors["blue"] if selected else colors["text"])
+        if name == "Home":
+            show_home()
+        elif name == "Search":
+            show_search()
+        else:
+            show_library(name)
+
+    def github_json(url):
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json", "User-Agent": "TkinterOS-App-Store"})
+        with urllib.request.urlopen(req, timeout=20) as response:
+            require_https_response(response)
+            return json.loads(response.read().decode("utf-8"))
+
+    def explain_error(exc):
+        if isinstance(exc, urllib.error.HTTPError):
+            if exc.code == 403:
+                return "GitHub limited this request. Wait a little, then try again or use a direct HTTPS link."
+            return f"Internet request returned HTTP {exc.code}: {exc.reason}"
+        if isinstance(exc, urllib.error.URLError):
+            return f"Could not reach the internet: {exc.reason}"
+        return str(exc)
+
+    def search_apps(term=None):
+        query = (term if term is not None else search.get()).strip()
+        if query == "Search public apps on GitHub":
+            query = ""
+        if not query:
+            messagebox.showinfo("Search apps", "Type an app name or keyword first.", parent=window)
+            return
+        if term is not None:
+            search.delete(0, tk.END)
+            search.insert(0, query)
+        show_page("Search")
+        set_status("Searching GitHub...")
+        repos.clear()
+        show_search()
+
+        def worker():
+            try:
+                url = "https://api.github.com/search/repositories?q=" + quote_plus(
+                    query + " language:python") + "&sort=stars&per_page=15"
+                found = github_json(url).get("items", [])
+                def done():
+                    repos[:] = found
+                    show_search()
+                    set_status(f"Found {len(found)} public Python projects.")
+                ui(done)
+            except Exception as exc:
+                message = explain_error(exc)
+                def failed():
+                    show_search()
+                    set_status("Search failed. " + message, colors["red"])
+                ui(failed)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def category_search(query):
+        search.delete(0, tk.END)
+        search.insert(0, query)
+        search_apps(query)
+
+    def test_connection():
+        set_status("Checking the internet connection...")
+        def worker():
+            try:
+                github_json("https://api.github.com/rate_limit")
+                ui(lambda: set_status("Connected. GitHub responded successfully.", colors["green"]))
+            except Exception as exc:
+                message = explain_error(exc)
+                ui(lambda: set_status("Connection check failed. " + message, colors["red"]))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def save_download(url, folder, filename, limit, description):
+        destination = managed_file_path(folder, filename)
+        temporary = None
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "TkinterOS-App-Store"})
+            with urllib.request.urlopen(req, timeout=30) as response:
+                require_https_response(response)
+                length = response.headers.get("Content-Length")
+                if length and int(length) > limit:
+                    raise ValueError(f"{description} exceeds the {limit // (1024 * 1024)} MB limit.")
+                with tempfile.NamedTemporaryFile(mode="wb", dir=folder, prefix=".tkos-download-",
+                                                 suffix=".part", delete=False) as output:
+                    temporary = output.name
+                    total = 0
+                    while True:
+                        chunk = response.read(64 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > limit:
+                            raise ValueError(f"{description} exceeds the {limit // (1024 * 1024)} MB limit.")
+                        output.write(chunk)
+            os.replace(temporary, destination)
+            return filename
+        except Exception:
+            if temporary and os.path.exists(temporary):
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
+            raise
+
+    def begin_download(url, folder, filename, limit=25 * 1024 * 1024, description="File"):
+        try:
+            destination = managed_file_path(folder, filename)
+        except ValueError as exc:
+            messagebox.showerror("Invalid file name", str(exc), parent=window)
+            return
+        if os.path.exists(destination) and not messagebox.askyesno(
+                "Replace file?", f"{filename} already exists. Replace it?", parent=window):
+            return
+        set_status(f"Downloading {filename}...")
+        def worker():
+            try:
+                saved = save_download(url, folder, filename, limit, description)
+                def done():
+                    set_status(f"Downloaded {saved}. Saved in this app's {os.path.basename(folder)} folder.",
+                               colors["green"])
+                    if page_name["value"] in ("Apps", "Downloads"):
+                        show_library(page_name["value"])
+                ui(done)
+            except Exception as exc:
+                message = explain_error(exc)
+                ui(lambda: set_status("Download failed. " + message, colors["red"]))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def github_project(url):
+        parsed = urlparse(url)
+        if parsed.scheme.casefold() != "https" or parsed.netloc.casefold() not in (
+                "github.com", "www.github.com"):
+            return None
+        bits = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+        if len(bits) < 2:
+            return None
+        return bits[0], bits[1].removesuffix(".git"), bits[2:]
+
+    def download_link():
+        url = link.get().strip()
+        parsed = urlparse(url)
+        if parsed.scheme.casefold() != "https" or not parsed.netloc:
+            messagebox.showerror("Invalid link", "Enter a complete HTTPS file link or a GitHub project link.",
+                                 parent=window)
+            return
+        project = github_project(url)
+        if project:
+            owner, name, tail = project
+            if tail and tail[0] in ("blob", "raw") and len(tail) >= 3:
+                branch, path = tail[1], "/".join(tail[2:])
+                raw = (f"https://raw.githubusercontent.com/{owner}/{name}/"
+                       f"{quote(branch, safe='')}/{quote(path, safe='/')}")
+                filename = os.path.basename(path)
+                target = APPS_FOLDER if filename.casefold().endswith(".py") else DOWNLOADS_FOLDER
+                begin_download(raw, target, filename)
+                return
+            if not tail:
+                set_status(f"Looking up {owner}/{name}...")
+                def worker():
+                    try:
+                        info = github_json(f"https://api.github.com/repos/{owner}/{name}")
+                        branch = info.get("default_branch") or "main"
+                        archive = (f"https://codeload.github.com/{owner}/{name}/zip/refs/heads/"
+                                   f"{quote(branch, safe='')}")
+                        filename = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}-{branch}.zip")
+                        saved = save_download(archive, DOWNLOADS_FOLDER, filename,
+                                              25 * 1024 * 1024, "Project archive")
+                        ui(lambda: set_status(f"Downloaded {saved}. Project ZIP is in Downloads.",
+                                              colors["green"]))
+                    except Exception as exc:
+                        message = explain_error(exc)
+                        ui(lambda: set_status("Download failed. " + message, colors["red"]))
+                threading.Thread(target=worker, daemon=True).start()
+                return
+        filename = unquote(parsed.path.rsplit("/", 1)[-1])
+        if not filename:
+            messagebox.showerror("Invalid link", "This link does not include a file name.", parent=window)
+            return
+        folder = APPS_FOLDER if filename.casefold().endswith(".py") else DOWNLOADS_FOLDER
+        begin_download(url, folder, filename)
+
+    def selected_repo():
+        widget = repo_box["widget"]
+        selected = widget.curselection() if widget else ()
+        if selected and selected[0] < len(repos):
+            return repos[selected[0]]
+        return None
+
+    def open_repo():
+        repo = selected_repo()
+        if not repo:
+            messagebox.showinfo("Choose a project", "Select a search result first.", parent=window)
+            return
+        webbrowser.open(repo.get("html_url", ""))
+
+    def download_repo():
+        repo = selected_repo()
+        if not repo:
+            messagebox.showinfo("Choose a project", "Select a search result first.", parent=window)
+            return
+        owner, name = repo.get("full_name", "").split("/", 1)
+        branch = repo.get("default_branch") or "main"
+        filename = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}-{branch}.zip")
+        url = (f"https://codeload.github.com/{owner}/{name}/zip/refs/heads/"
+               f"{quote(branch, safe='')}")
+        begin_download(url, DOWNLOADS_FOLDER, filename, 25 * 1024 * 1024, "Project archive")
+
+    def install_repo():
+        repo = selected_repo()
+        if not repo:
+            messagebox.showinfo("Choose a project", "Select a search result first.", parent=window)
+            return
+        full_name = repo.get("full_name", "")
+        branch = repo.get("default_branch") or "main"
+        set_status(f"Finding a Python file in {full_name}...")
+        def worker():
+            try:
+                tree_url = (f"https://api.github.com/repos/{full_name}/git/trees/"
+                            f"{quote(branch, safe='')}?recursive=1")
+                tree = github_json(tree_url).get("tree", [])
+                scripts = [item for item in tree if item.get("type") == "blob"
+                           and item.get("path", "").casefold().endswith(".py")
+                           and item.get("size", 0) <= 1_000_000]
+                if not scripts:
+                    raise ValueError("No Python source file under 1 MB was found.")
+                order = {"main.py": 0, "app.py": 1, "run.py": 2}
+                scripts.sort(key=lambda item: (order.get(os.path.basename(item["path"]).casefold(), 10),
+                                               item["path"].count("/"), item["path"].casefold()))
+                script = scripts[0]
+                raw = (f"https://raw.githubusercontent.com/{full_name}/"
+                       f"{quote(branch, safe='')}/{quote(script['path'], safe='/')}")
+                filename = re.sub(r"[^A-Za-z0-9._-]", "_",
+                                  f"{repo.get('name', 'app')}_{os.path.basename(script['path'])}")
+                saved = save_download(raw, APPS_FOLDER, filename, 1_000_000, "Python source")
+                ui(lambda: (
+                    set_status(f"Installed {saved}. Find it under Apps.", colors["green"]),
+                    show_library("Apps") if page_name["value"] == "Apps" else None))
+            except Exception as exc:
+                message = explain_error(exc)
+                ui(lambda: set_status("Install failed. " + message, colors["red"]))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_search():
+        clear_content()
+        tk.Label(content, text="Explore apps", font=("Segoe UI", 21, "bold"),
+                 bg=colors["bg"], fg=colors["text"]).pack(anchor="w", padx=22, pady=(18, 2))
+        tk.Label(content, text="Browse public Python projects hosted on GitHub.",
+                 font=("Segoe UI", 10), bg=colors["bg"], fg=colors["muted"]).pack(anchor="w", padx=22)
+        panel = card(content)
+        panel.pack(fill="both", expand=True, padx=22, pady=14)
+        left = tk.Frame(panel, bg=colors["card"], width=380)
+        left.pack(side="left", fill="y", padx=(12, 7), pady=12)
+        left.pack_propagate(False)
+        tk.Label(left, text="Search results", font=("Segoe UI", 10, "bold"),
+                 bg=colors["card"], fg=colors["text"]).pack(anchor="w", pady=(0, 7))
+        listing = tk.Listbox(left, font=("Segoe UI", 9), relief="flat", bd=0,
+                             activestyle="none", bg=colors["soft"], exportselection=False,
+                             selectbackground=colors["blue"], selectforeground="white")
+        listing.pack(fill="both", expand=True)
+        repo_box["widget"] = listing
+        right = tk.Frame(panel, bg=colors["card"])
+        right.pack(side="left", fill="both", expand=True, padx=(7, 14), pady=12)
+        tk.Label(right, text="Project details", font=("Segoe UI", 10, "bold"),
+                 bg=colors["card"], fg=colors["text"]).pack(anchor="w")
+        detail = tk.Label(right, text="Search for an app, game, or utility to see projects here.",
+                          justify="left", anchor="nw", wraplength=460,
+                          bg=colors["card"], fg=colors["muted"], font=("Segoe UI", 10))
+        detail.pack(fill="both", expand=True, pady=12)
+        def selected(_event=None):
+            repo = selected_repo()
+            if repo:
+                detail.configure(text=f"{repo.get('full_name', 'Project')}\n\n"
+                                      f"{repo.get('description') or 'No description provided.'}\n\n"
+                                      f"Language: {repo.get('language') or 'Not specified'}\n"
+                                      f"Stars: {repo.get('stargazers_count', 0):,}\n\n"
+                                      "Review downloaded source before running it.")
+        listing.bind("<<ListboxSelect>>", selected)
+        for repo in repos:
+            desc = (repo.get("description") or "No description").replace("\n", " ")
+            if len(desc) > 75:
+                desc = desc[:72] + "..."
+            listing.insert(tk.END, f"{repo.get('full_name', 'Unknown')}  |  {desc}")
+        actions = tk.Frame(right, bg=colors["card"])
+        actions.pack(fill="x", side="bottom")
+        button(actions, "Install Python file", install_repo, True, True).pack(side="left", padx=(0, 6))
+        button(actions, "Download project ZIP", download_repo, compact=True).pack(side="left", padx=6)
+        button(actions, "Open GitHub page", open_repo, compact=True).pack(side="left", padx=6)
+
+    def show_home():
+        clear_content()
+        tk.Label(content, text="Welcome to the App Store", font=("Segoe UI", 21, "bold"),
+                 bg=colors["bg"], fg=colors["text"]).pack(anchor="w", padx=22, pady=(18, 2))
+        tk.Label(content, text="Discover public Python projects and download files from secure HTTPS links.",
+                 font=("Segoe UI", 10), bg=colors["bg"], fg=colors["muted"]).pack(anchor="w", padx=22)
+        hero = tk.Frame(content, bg="#e6efff", highlightbackground="#d5e3fb", highlightthickness=1)
+        hero.pack(fill="x", padx=22, pady=16)
+        tk.Label(hero, text="Find your next favorite app", font=("Segoe UI", 17, "bold"),
+                 bg="#e6efff", fg="#142b50").pack(anchor="w", padx=20, pady=(17, 4))
+        tk.Label(hero, text="Search GitHub, install a Python file, or download a whole project ZIP.",
+                 font=("Segoe UI", 10), bg="#e6efff", fg="#344a68").pack(anchor="w", padx=20)
+        button(hero, "Browse apps", lambda: category_search("python tkinter app"),
+               True).pack(anchor="w", padx=20, pady=13)
+        tk.Label(content, text="Browse by category", font=("Segoe UI", 13, "bold"),
+                 bg=colors["bg"], fg=colors["text"]).pack(anchor="w", padx=22, pady=(1, 6))
+        categories = tk.Frame(content, bg=colors["bg"])
+        categories.pack(fill="x", padx=18)
+        for label, desc, query in (
+                ("Games", "Games and puzzles", "python tkinter game"),
+                ("Utilities", "Useful desktop tools", "python tkinter utility"),
+                ("Learning", "Projects for learning", "python learning app")):
+            item = card(categories)
+            item.pack(side="left", fill="both", expand=True, padx=4)
+            tk.Label(item, text=label, font=("Segoe UI", 11, "bold"),
+                     bg=colors["card"], fg=colors["text"]).pack(anchor="w", padx=12, pady=(10, 2))
+            tk.Label(item, text=desc, font=("Segoe UI", 9), bg=colors["card"],
+                     fg=colors["muted"]).pack(anchor="w", padx=12)
+            button(item, "Explore", lambda term=query: category_search(term),
+                   compact=True).pack(anchor="w", padx=9, pady=9)
+        library = card(content)
+        library.pack(fill="x", padx=22, pady=14)
+        tk.Label(library, text="Your library", font=("Segoe UI", 12, "bold"),
+                 bg=colors["card"], fg=colors["text"]).pack(anchor="w", padx=13, pady=(10, 3))
+        counts = []
+        for folder in (APPS_FOLDER, DOWNLOADS_FOLDER):
+            try:
+                counts.append(sum(1 for name in os.listdir(folder)
+                                  if os.path.isfile(managed_file_path(folder, name))))
+            except (OSError, ValueError):
+                counts.append(0)
+        tk.Label(library, text=f"{counts[0]} app file(s)   |   {counts[1]} download(s)",
+                 font=("Segoe UI", 9), bg=colors["card"], fg=colors["muted"]).pack(anchor="w", padx=13)
+        row = tk.Frame(library, bg=colors["card"])
+        row.pack(anchor="w", padx=8, pady=8)
+        button(row, "Open Apps", lambda: show_page("Apps"), compact=True).pack(side="left", padx=4)
+        button(row, "Open Downloads", lambda: show_page("Downloads"), compact=True).pack(side="left", padx=4)
+
+    def selected_file():
+        widget = library_box["widget"]
+        picked = widget.curselection() if widget else ()
+        if not picked or picked[0] >= len(files):
+            return None
+        folder, name = files[picked[0]]
+        try:
+            return managed_file_path(folder, name)
+        except ValueError as exc:
+            messagebox.showerror("Invalid file", str(exc), parent=window)
+            return None
+
+    def show_library(name):
+        clear_content()
+        folder = APPS_FOLDER if name == "Apps" else DOWNLOADS_FOLDER
+        tk.Label(content, text="Your " + name.lower(), font=("Segoe UI", 21, "bold"),
+                 bg=colors["bg"], fg=colors["text"]).pack(anchor="w", padx=22, pady=(18, 2))
+        tk.Label(content, text="Files are saved under this Windows account's app data folder.",
+                 font=("Segoe UI", 10), bg=colors["bg"], fg=colors["muted"]).pack(anchor="w", padx=22)
+        panel = card(content)
+        panel.pack(fill="both", expand=True, padx=22, pady=14)
+        left = tk.Frame(panel, bg=colors["card"])
+        left.pack(side="left", fill="both", expand=True, padx=12, pady=12)
+        listing = tk.Listbox(left, font=("Segoe UI", 10), relief="flat", bd=0,
+                             activestyle="none", bg=colors["soft"], exportselection=False,
+                             selectbackground=colors["blue"], selectforeground="white")
+        listing.pack(fill="both", expand=True)
+        bar = tk.Scrollbar(left, command=listing.yview)
+        listing.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        library_box["widget"] = listing
+        right = tk.Frame(panel, bg=colors["card"], width=250)
+        right.pack(side="left", fill="y", padx=(8, 13), pady=13)
+        right.pack_propagate(False)
+        detail = tk.Label(right, text="Select a file to see details and actions.",
+                          justify="left", anchor="nw", wraplength=225,
+                          bg=colors["card"], fg=colors["muted"], font=("Segoe UI", 9))
+        detail.pack(fill="x", pady=(0, 12))
+        files.clear()
+        try:
+            names = sorted(os.listdir(folder), key=str.casefold)
+            for filename in names:
+                try:
+                    path = managed_file_path(folder, filename)
+                    if not os.path.isfile(path) or filename.endswith(".part"):
+                        continue
+                except ValueError:
+                    continue
+                if name == "Apps" and not filename.casefold().endswith(".py"):
+                    continue
+                files.append((folder, filename))
+                listing.insert(tk.END, filename)
+        except OSError as exc:
+            detail.configure(text=f"Could not open this folder: {exc}")
+        if not files:
+            detail.configure(text="Nothing here yet. Search for an app or paste an HTTPS link above.")
+
+        def on_select(_event=None):
+            path = selected_file()
+            if path:
+                detail.configure(text=f"{os.path.basename(path)}\n\n{os.path.getsize(path):,} bytes\n\n"
+                                      f"Saved in {os.path.basename(folder)}.\n\n"
+                                      "Only run Python files you trust.")
+        listing.bind("<<ListboxSelect>>", on_select)
+
+        def preview():
+            path = selected_file()
+            if not path:
+                return
+            ext = os.path.splitext(path)[1].casefold()
+            if ext in {".py", ".txt", ".md", ".json", ".csv", ".log", ".html", ".htm", ".xml"}:
+                try:
+                    if os.path.getsize(path) > 3 * 1024 * 1024:
+                        raise ValueError("Text previews are limited to 3 MB.")
+                    with open(path, "r", encoding="utf-8", errors="replace") as source:
+                        body = source.read()
+                    view = tk.Toplevel(window)
+                    view.title("Preview - " + os.path.basename(path))
+                    view.geometry("850x650")
+                    text = tk.Text(view, wrap="none", font=("Consolas", 10),
+                                   bg="#101827", fg="#e2e8f0")
+                    text.pack(fill="both", expand=True)
+                    text.insert("1.0", body)
+                    text.configure(state="disabled")
+                except (OSError, ValueError) as exc:
+                    messagebox.showerror("Could not preview", str(exc), parent=window)
+            elif ext in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+                try:
+                    image = Image.open(path)
+                    image.thumbnail((1000, 720), Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(image)
+                    view = tk.Toplevel(window)
+                    view.title("Preview - " + os.path.basename(path))
+                    label = tk.Label(view, image=photo, bg=colors["bg"])
+                    label.image = photo
+                    label.pack(fill="both", expand=True)
+                except (OSError, ValueError) as exc:
+                    messagebox.showerror("Could not preview", str(exc), parent=window)
+            else:
+                messagebox.showinfo("Saved in Downloads",
+                                    "This file is saved in Downloads. Preview supports text and image files.",
+                                    parent=window)
+
+        def run_app():
+            path = selected_file()
+            if not path:
+                return
+            if not path.casefold().endswith(".py"):
+                messagebox.showinfo("Cannot run", "Only Python files can run inside the project.",
+                                    parent=window)
+                return
+            digest = hashlib.sha256()
+            try:
+                with open(path, "rb") as source:
+                    for chunk in iter(lambda: source.read(64 * 1024), b""):
+                        digest.update(chunk)
+            except OSError as exc:
+                messagebox.showerror("Could not inspect app", str(exc), parent=window)
+                return
+            if not messagebox.askyesno(
+                    "Run Python app?",
+                    "Downloaded Python code can make changes using your Windows account. Run it only if you trust the source.\n\n"
+                    f"SHA-256: {digest.hexdigest()}",
+                    parent=window):
+                return
+            old_tk, old_loop = tk.Tk, tk.mainloop
+            old_path, old_argv = sys.path[:], sys.argv
+            app_windows = []
+            class ProjectAppWindow(tk.Toplevel):
+                def __init__(self, *args, **kwargs):
+                    title = kwargs.pop("className", None) or os.path.basename(path)
+                    super().__init__(root)
+                    self.title(title)
+                    app_windows.append(self)
+                def mainloop(self, n=0):
+                    return None
+                def quit(self):
+                    self.destroy()
+            try:
+                absolute = os.path.abspath(path)
+                sys.path.insert(0, os.path.dirname(absolute))
+                sys.argv = [absolute]
+                tk.Tk = ProjectAppWindow
+                tk.mainloop = lambda *args, **kwargs: None
+                runpy.run_path(absolute, run_name="__main__")
+                set_status("Running " + os.path.basename(path) + " inside the project.")
+            except SystemExit as exc:
+                if exc.code not in (None, 0):
+                    messagebox.showerror("App stopped", f"The app exited with code {exc.code}.", parent=window)
+            except Exception as exc:
+                for child in app_windows:
+                    try:
+                        if child.winfo_exists():
+                            child.destroy()
+                    except tk.TclError:
+                        pass
+                messagebox.showerror("Could not run app", str(exc), parent=window)
+            finally:
+                tk.Tk, tk.mainloop = old_tk, old_loop
+                sys.path[:], sys.argv = old_path, old_argv
+
+        def delete_file():
+            path = selected_file()
+            if path and messagebox.askyesno("Delete file", f"Delete {os.path.basename(path)}?", parent=window):
+                try:
+                    os.remove(path)
+                    show_library(name)
+                    set_status("File deleted.")
+                except OSError as exc:
+                    messagebox.showerror("Could not delete file", str(exc), parent=window)
+
+        listing.bind("<Double-Button-1>", lambda _event: preview())
+        button(right, "Run Python app", run_app, True, True).pack(fill="x", pady=3)
+        button(right, "Preview", preview, compact=True).pack(fill="x", pady=3)
+        button(right, "Delete", delete_file, compact=True).pack(fill="x", pady=3)
+        button(right, "Refresh", lambda: show_library(name), compact=True).pack(fill="x", pady=3)
+
+    def show_page(name):
+        page_name["value"] = name
+        for label, item in nav.items():
+            active = label == name
+            item.configure(bg=colors["blue_soft"] if active else colors["card"],
+                           fg=colors["blue"] if active else colors["text"])
+        if name == "Home":
+            show_home()
+        elif name == "Search":
+            show_search()
+        else:
+            show_library(name)
+
+    show_page("Home")
+
+def open_device_manager():
+    dv_mgr_win = tk.Toplevel(root)
+    dv_mgr_win.title("Device manager")
+    dv_mgr_win.state('zoomed')
+    
+
+# --- Amazon App ---
+PRODUCTS_FILE = os.path.join(APP_DATA_DIRECTORY, "products.json")
+PRODUCT_IMAGES_FOLDER = os.path.join(APP_DATA_DIRECTORY, "product_images")
+current_user =  None
+COUPONS = {"SAVE10": 0.10, "HALF": 0.50, "WELCOME5": 0.05}
+
+def open_amazon(username=None):
+    """
+    Enhanced Amazon app window.
+    Features:
+      - Search, sort, filter
+      - Wishlist (per-user)
+      - Cart with quantity and remove
+      - Checkout that saves orders in the local account database
+      - Add credit card to user profile
+      - Order history and delivery tracking simulation
+      - Ratings & reviews per product
+      - Coupons
+      - Logout
+      - Dark mode toggle
+      - Image zoom preview
+    """
+    global current_user
+
+    # Ensure username is set
+    if username:
+        current_user = username
+
+    # Load and normalize product records. Ignore malformed entries instead of
+    # letting one bad row break the whole marketplace window.
+    try:
+        with open(PRODUCTS_FILE, "r", encoding="utf-8") as source:
+            raw_products = json.load(source)
+    except (OSError, json.JSONDecodeError):
+        raw_products = []
+    products = []
+    if isinstance(raw_products, list):
+        for product in raw_products:
+            if not isinstance(product, dict) or not str(product.get("name", "")).strip():
+                continue
+            try:
+                price = float(product.get("price", 0))
+                rating = float(product.get("rating", 0))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(price) or price < 0 or not math.isfinite(rating):
+                continue
+            product["name"] = str(product["name"]).strip()
+            product["price"] = price
+            product["rating"] = min(5.0, max(0.0, rating))
+            product["desc"] = str(product.get("desc", ""))
+            product["category"] = str(product.get("category", "General"))
+            raw_reviews = product.get("reviews", [])
+            valid_reviews = []
+            if isinstance(raw_reviews, list):
+                for review in raw_reviews:
+                    if not isinstance(review, dict):
+                        continue
+                    try:
+                        review_rating = int(review.get("rating", 0))
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= review_rating <= 5:
+                        valid_reviews.append({"user": str(review.get("user", "")),
+                                              "rating": review_rating,
+                                              "text": str(review.get("text", ""))})
+            product["reviews"] = valid_reviews
+            products.append(product)
+
+    # Seller listings live in the SQLite account database, separate from the
+    # sample catalog file, and are merged into the storefront for browsing.
+    catalog_products = products[:]
+    try:
+        products.extend(load_marketplace_listings())
+    except OSError as exc:
+        messagebox.showerror("Marketplace", str(exc), parent=root)
+        return
+
+    # Load users
+    users = load_users()
+    if not current_user or current_user not in users:
+        messagebox.showerror("Account unavailable",
+                             "The signed-in app account could not be found. Sign in again before opening the store.",
+                             parent=root)
+        return
+
+    # Local state
+    cart = []  # list of dicts: {"product":p, "qty":n}
+    applied_coupon = {"code": None, "discount": 0.0}
+    dark_mode = False
+    npc_timer = {"after_id": None, "closed": False}
+
+    # Main window
+    store = tk.Toplevel(root)
+    store.title(f"Amazon App - Logged in as {current_user}")
+    screen_width = root.winfo_screenwidth()
+    screen_height = root.winfo_screenheight()
+    store_width = min(1240, max(980, screen_width - 48))
+    store_height = min(760, max(600, screen_height - 96))
+    store.geometry(f"{store_width}x{store_height}+{max(0, (screen_width-store_width)//2)}+{max(0, (screen_height-store_height)//2)}")
+    store.configure(bg="white")
+    store.minsize(980, 600)
+
+    # Top toolbar: Search, Sort, Filter, Theme, Logout
+    toolbar = tk.Frame(store, bg="white")
+    toolbar.pack(fill="x", padx=8, pady=6)
+
+    search_var = tk.StringVar()
+    search_entry = tk.Entry(toolbar, textvariable=search_var, width=30)
+    search_entry.pack(side="left", padx=(0,6))
+    tk.Button(toolbar, text="Search", command=lambda: refresh_products(search_var.get())).pack(side="left", padx=4)
+
+    tk.Label(toolbar, text="Sort:", bg="white").pack(side="left", padx=(12,4))
+    sort_var = tk.StringVar(value="none")
+    tk.OptionMenu(toolbar, sort_var, "none", "price_low", "price_high", "rating",
+                  command=lambda _value: refresh_products(search_var.get())).pack(side="left")
+
+    tk.Label(toolbar, text="Category:", bg="white").pack(side="left", padx=(12,4))
+    category_var = tk.StringVar(value="All")
+    categories = ["All"] + sorted(list({p.get("category","General") for p in products}))
+    category_menu = tk.OptionMenu(toolbar, category_var, *categories,
+                                  command=lambda _value: refresh_products(search_var.get()))
+    category_menu.pack(side="left")
+
+    coupon_var = tk.StringVar()
+    tk.Entry(toolbar, textvariable=coupon_var, width=12).pack(side="right", padx=6)
+    tk.Button(toolbar, text="Apply Coupon", command=lambda: apply_coupon(coupon_var.get().strip().upper())).pack(side="right", padx=4)
+    tk.Button(toolbar, text="Toggle Theme", command=lambda: toggle_theme()).pack(side="right", padx=8)
+    tk.Button(toolbar, text="Logout", bg="red", fg="white", command=lambda: logout()).pack(side="right", padx=8)
+
+    market_actions = tk.Frame(store, bg="#f3f6fb")
+    market_actions.pack(fill="x", padx=10, pady=(0, 4))
+    tk.Label(market_actions, text="Marketplace", font=("Segoe UI", 10, "bold"),
+             bg="#f3f6fb", fg=UI["text"]).pack(side="left", padx=(8, 10), pady=6)
+    ttk.Button(market_actions, text="Sell a product",
+               command=lambda: open_listing_editor()).pack(side="left", padx=4)
+    ttk.Button(market_actions, text="My products",
+               command=lambda: open_my_listings()).pack(side="left", padx=4)
+    ttk.Button(market_actions, text="Banking",
+               command=lambda: open_wallet()).pack(side="left", padx=4)
+    market_status_label = tk.Label(market_actions,
+                                   text="NPC marketplace is active while this window stays open.",
+                                   bg="#f3f6fb", fg=UI["muted"], font=("Segoe UI", 8))
+    market_status_label.pack(side="right", padx=8)
+
+    # Left: product list + search/sort controls
+    product_frame = tk.Frame(store, bg="white")
+    product_frame.pack(side="left", fill="y", padx=10, pady=10)
+
+    tk.Label(product_frame, text="Products", font=("Segoe UI", 16, "bold"), bg="white").pack(pady=5)
+    product_list = tk.Listbox(product_frame, font=("Segoe UI", 12), height=24, width=36)
+    product_list.pack(pady=5)
+
+    # Middle: product details
+    detail_frame = tk.Frame(store, bg="white")
+    detail_frame.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+
+    detail_label = tk.Label(detail_frame, text="Select a product to view details", font=("Segoe UI", 14), bg="white", justify="left")
+    detail_label.pack(pady=6)
+
+    image_label = tk.Label(detail_frame, bg="white")
+    image_label.pack(pady=6)
+
+    # Rating and review area
+    review_frame = tk.Frame(detail_frame, bg="white")
+    review_frame.pack(fill="x", pady=6)
+    tk.Label(review_frame, text="Your Rating (1-5):", bg="white").pack(side="left")
+    rating_var = tk.IntVar(value=5)
+    tk.Spinbox(review_frame, from_=1, to=5, textvariable=rating_var, width=3).pack(side="left", padx=6)
+    review_text = tk.Entry(review_frame, width=50)
+    review_text.pack(side="left", padx=6)
+    tk.Button(review_frame, text="Submit Review", command=lambda: submit_review()).pack(side="left", padx=6)
+
+    # Right: cart, wishlist, profile
+    right_frame = tk.Frame(store, bg="white")
+    right_frame.pack(side="right", fill="y", padx=10, pady=10)
+
+    # Cart
+    tk.Label(right_frame, text="Cart", font=("Segoe UI", 16, "bold"), bg="white").pack(pady=5)
+    cart_list = tk.Listbox(right_frame, font=("Segoe UI", 12), height=10, width=36)
+    cart_list.pack(pady=5)
+
+    qty_var = tk.StringVar(value="1")
+    tk.Label(right_frame, text="Qty:", bg="white").pack()
+    tk.Spinbox(right_frame, from_=1, to=99, textvariable=qty_var, width=5).pack()
+
+    tk.Button(right_frame, text="Add to Cart", bg="orange", command=lambda: add_to_cart(qty_var.get())).pack(pady=6)
+    tk.Button(right_frame, text="Remove Selected", command=lambda: remove_from_cart()).pack(pady=4)
+    tk.Button(right_frame, text="View Cart", bg="lightblue", command=lambda: view_cart()).pack(pady=4)
+    tk.Button(right_frame, text="Checkout", bg="green", fg="white", command=lambda: checkout()).pack(pady=6)
+
+    # Wishlist
+    tk.Label(right_frame, text="Wishlist", font=("Segoe UI", 14, "bold"), bg="white").pack(pady=(12,4))
+    wishlist_list = tk.Listbox(right_frame, font=("Segoe UI", 12), height=6, width=36)
+    wishlist_list.pack(pady=4)
+    tk.Button(right_frame, text="Add to Wishlist", command=lambda: add_to_wishlist()).pack(pady=4)
+    tk.Button(right_frame, text="Remove Wishlist Item", command=lambda: remove_wishlist_item()).pack(pady=4)
+
+    # Profile / Orders
+    tk.Label(right_frame, text="Profile", font=("Segoe UI", 14, "bold"), bg="white").pack(pady=(12,4))
+    profile_frame = tk.Frame(right_frame, bg="white")
+    profile_frame.pack(fill="x")
+    balance_label = tk.Label(profile_frame,
+                             text=f"Balance: ${float(users.get(current_user,{}).get('balance',0)):,.2f}",
+                             bg="white")
+    balance_label.pack(anchor="w")
+    tk.Button(profile_frame, text="Add Card", command=lambda: add_card()).pack(anchor="w", pady=4)
+    tk.Button(profile_frame, text="View Orders", command=lambda: show_orders()).pack(anchor="w", pady=4)
+
+    displayed_products = []
+
+    def reload_seller_products():
+        products[:] = catalog_products
+        products.extend(load_marketplace_listings())
+
+    def refresh_category_menu():
+        menu = category_menu["menu"]
+        menu.delete(0, "end")
+        available_categories = ["All"] + sorted({
+            str(product.get("category", "General")) for product in products
+            if product.get("_active", True)})
+        if category_var.get() not in available_categories:
+            category_var.set("All")
+        for category in available_categories:
+            menu.add_radiobutton(
+                label=category, variable=category_var, value=category,
+                command=lambda: refresh_products(search_var.get()))
+
+    # Helper: refresh product list with search/sort/filter
+    def refresh_products(query=""):
+        nonlocal displayed_products
+        product_list.delete(0, tk.END)
+
+        filtered = [p for p in products if p.get("_active", True)
+                    and (not p.get("_listing_id") or int(p.get("_stock", 0)) > 0)]
+        q = query.strip().lower()
+        if q:
+          filtered = [p for p in filtered if q in p.get("name","").lower() or q in p.get("desc","").lower()]
+
+        cat = category_var.get()
+        if cat and cat != "All":
+            filtered = [p for p in filtered if p.get("category","General") == cat]
+
+        s = sort_var.get()
+        if s == "price_low":
+           filtered = sorted(filtered, key=lambda x: float(x.get("price", 0)))
+        elif s == "price_high":
+            filtered = sorted(filtered, key=lambda x: float(x.get("price", 0)), reverse=True)
+        elif s == "rating":
+            filtered = sorted(filtered, key=lambda x: float(x.get("rating", 0)), reverse=True)
+
+        displayed_products = filtered[:]   # keep mapping
+        for p in displayed_products:
+            seller = p.get("_seller_username")
+            suffix = f"  ·  {seller}" if seller else ""
+            product_list.insert(tk.END, f"{p['name']} - ${p['price']:.2f}{suffix}")
+    # Show details for selected product
+    def show_details(event=None):
+        sel = product_list.curselection()
+        if not sel:
+            return
+        idx = sel[0]
+        if idx >= len(displayed_products):
+            return
+        p = displayed_products[idx]
+        seller = p.get("_seller_username")
+        stock_text = f"\nAvailable: {p.get('_stock', 0)}" if seller else ""
+        seller_text = f"\nSeller: {seller}" if seller else "\nSeller: Tkinter OS Store"
+        detail_label.config(text=f"{p['name']}\n\nPrice: ${p['price']:.2f}{stock_text}{seller_text}\n\n{p.get('desc','')}\n\nRating: {p.get('rating',0):.1f} ({len(p.get('reviews',[]))} reviews)")
+        # load image if exists
+        if p.get("image") and os.path.exists(p["image"]):
+            try:
+                img = Image.open(p["image"]).resize((220,220), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(img)
+                image_label.config(image=photo)
+                image_label.image = photo
+                image_label.bind("<Button-1>", lambda e, path=p["image"]: zoom_image(path))
+            except Exception:
+                image_label.config(image="", text="Image error")
+        else:
+            image_label.config(image="", text="No image")
+
+    product_list.bind("<<ListboxSelect>>", show_details)
+
+    # Add to cart
+    def add_to_cart(qty=1):
+        sel = product_list.curselection()
+        if not sel:
+            messagebox.showwarning("Add to Cart", "Select a product first.")
+            return
+        idx = sel[0]
+        if idx >= len(displayed_products):
+            return
+        try:
+            qty = int(qty)
+        except (TypeError, ValueError):
+            messagebox.showwarning("Quantity", "Enter a whole number quantity.", parent=store)
+            return
+        if qty < 1 or qty > 99:
+            messagebox.showwarning("Quantity", "Quantity must be between 1 and 99.", parent=store)
+            return
+        p = displayed_products[idx]
+        if p.get("_listing_id") and str(p.get("_seller_username", "")).casefold() == current_user.casefold():
+            messagebox.showinfo("Your listing", "You cannot buy your own listing from this account.", parent=store)
+            return
+        if p.get("_listing_id") and qty > int(p.get("_stock", 0)):
+            messagebox.showwarning("Stock", f"Only {p.get('_stock', 0)} are currently listed.", parent=store)
+            return
+        # check if already in cart
+        for item in cart:
+            old_key = item["product"].get("_listing_id") or item["product"]["name"].casefold()
+            new_key = p.get("_listing_id") or p["name"].casefold()
+            if old_key == new_key:
+                if p.get("_listing_id") and item["qty"] + qty > int(p.get("_stock", 0)):
+                    messagebox.showwarning("Stock", "That quantity exceeds the available stock.", parent=store)
+                    return
+                item["qty"] += qty
+                view_cart()
+                messagebox.showinfo("Cart", f"Updated quantity for {p['name']}.", parent=store)
+                return
+        cart.append({"product": p, "qty": qty})
+        view_cart()
+        messagebox.showinfo("Cart", f"{p['name']} added to cart.", parent=store)
+
+    def remove_from_cart():
+        sel = cart_list.curselection()
+        if not sel:
+            messagebox.showwarning("Remove", "Select an item in cart to remove.")
+            return
+        idx = sel[0]
+        if idx >= len(cart):
+            messagebox.showwarning("Remove", "Select a cart item, not the total row.", parent=store)
+            return
+        cart.pop(idx)
+        view_cart()
+
+    def view_cart():
+        cart_list.delete(0, tk.END)
+        total = 0.0
+        for item in cart:
+            name = item["product"]["name"]
+            price = float(item["product"]["price"])
+            qty = item["qty"]
+            cart_list.insert(tk.END, f"{name} x{qty} - ${price*qty:.2f}")
+            total += price * qty
+        # apply coupon
+        discount = applied_coupon["discount"]
+        if discount and total > 0:
+            discounted = total * (1 - discount)
+            cart_list.insert(tk.END, f"---\nSubtotal: ${total:.2f}  Coupon: {applied_coupon['code']} (-{discount*100:.0f}%)\nTotal: ${discounted:.2f}")
+        else:
+            cart_list.insert(tk.END, f"---\nTotal: ${total:.2f}")
+
+    # Wishlist functions
+    def add_to_wishlist():
+        sel = product_list.curselection()
+        if not sel:
+            messagebox.showwarning("Wishlist", "Select a product first.")
+            return
+        if sel[0] >= len(displayed_products):
+            return
+        p = displayed_products[sel[0]]
+        u = users.setdefault(current_user, {"wishlist": [], "cards": [], "orders": [], "balance": 1000})
+        wishlist = u.setdefault("wishlist", [])
+        if p["name"] in wishlist:
+            messagebox.showinfo("Wishlist", "Already in wishlist.")
+            return
+        wishlist.append(p["name"])
+        save_users(users)
+        refresh_wishlist()
+        messagebox.showinfo("Wishlist", f"{p['name']} added to wishlist.")
+
+    def remove_wishlist_item():
+        sel = wishlist_list.curselection()
+        if not sel:
+            messagebox.showwarning("Wishlist", "Select an item to remove.")
+            return
+        name = wishlist_list.get(sel[0])
+        u = users.get(current_user, {})
+        wishlist = u.get("wishlist", [])
+        if name in wishlist:
+            wishlist.remove(name)
+            save_users(users)
+            refresh_wishlist()
+
+    def refresh_wishlist():
+        wishlist_list.delete(0, tk.END)
+        u = users.get(current_user, {})
+        for name in u.get("wishlist", []):
+            wishlist_list.insert(tk.END, name)
+
+    # Ratings & reviews
+    def submit_review():
+        sel = product_list.curselection()
+        if not sel:
+            messagebox.showwarning("Review", "Select a product first.")
+            return
+        if sel[0] >= len(displayed_products):
+            return
+        p = displayed_products[sel[0]]
+        try:
+            r = int(rating_var.get())
+        except (TypeError, ValueError):
+            messagebox.showwarning("Review", "Choose a rating from 1 to 5.", parent=store)
+            return
+        if r < 1 or r > 5:
+            messagebox.showwarning("Review", "Choose a rating from 1 to 5.", parent=store)
+            return
+        text = review_text.get().strip()
+        if p.get("_listing_id"):
+            try:
+                save_marketplace_review(p["_listing_id"], current_user, r, text)
+                reload_seller_products()
+                refresh_category_menu()
+                refresh_products(search_var.get())
+                messagebox.showinfo("Review", "Thanks for reviewing this seller listing!", parent=store)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                messagebox.showwarning("Review", str(exc), parent=store)
+            return
+        p.setdefault("reviews", []).append({"user": current_user, "rating": r, "text": text})
+        # update average rating
+        ratings = [rev["rating"] for rev in p["reviews"]]
+        p["rating"] = sum(ratings) / len(ratings)
+        # save products
+        catalog_only = [product for product in products if not product.get("_listing_id")]
+        atomic_write_json(PRODUCTS_FILE, catalog_only, indent=4)
+        messagebox.showinfo("Review", "Thanks for your review!")
+        refresh_products(search_var.get())
+
+    # Coupons
+    def apply_coupon(code):
+        code = code.strip().upper()
+        if not code:
+            messagebox.showwarning("Coupon", "Enter a coupon code.")
+            return
+        if code in COUPONS:
+            applied_coupon["code"] = code
+            applied_coupon["discount"] = COUPONS[code]
+            messagebox.showinfo("Coupon", f"Coupon {code} applied ({COUPONS[code]*100:.0f}% off).")
+            view_cart()
+        else:
+            messagebox.showwarning("Coupon", "Invalid coupon code.")
+
+    # Add card
+    def add_card():
+        add_win = tk.Toplevel(store)
+        add_win.title("Add Card")
+        add_win.geometry("350x220")
+        tk.Label(add_win, text="Card Number").pack(pady=6)
+        tk.Label(add_win, text="Demo only — do not enter real payment details. Only the last four digits are saved.",
+                 wraplength=330, fg=UI["muted"]).pack(padx=8)
+        card_entry = tk.Entry(add_win)
+        card_entry.pack(pady=4)
+        tk.Label(add_win, text="Expiry (MM/YY)").pack(pady=6)
+        exp_entry = tk.Entry(add_win)
+        exp_entry.pack(pady=4)
+        tk.Label(add_win, text="Name on Card").pack(pady=6)
+        name_entry = tk.Entry(add_win)
+        name_entry.pack(pady=4)
+
+        def save_card():
+            num = card_entry.get().strip()
+            exp = exp_entry.get().strip()
+            nm = name_entry.get().strip()
+            if not (num and exp and nm):
+                messagebox.showwarning("Card", "Fill all fields.")
+                return
+            if not num.isdigit() or len(num) < 12:
+                messagebox.showwarning("Card", "Enter a valid card number.", parent=add_win)
+                return
+            users.setdefault(current_user, {}).setdefault("cards", []).append({"number": num[-4:], "exp": exp, "name": nm})
+            save_users(users)
+            messagebox.showinfo("Card", "Card added.")
+            add_win.destroy()
+
+        tk.Button(add_win, text="Save Card", command=save_card).pack(pady=10)
+
+    # Seller tools
+    def open_listing_editor(listing_id=None, on_saved=None):
+        existing = None
+        if listing_id:
+            existing = next((item for item in load_marketplace_listings()
+                             if item["_listing_id"] == listing_id
+                             and item["_seller_username"].casefold() == current_user.casefold()), None)
+            if existing is None:
+                messagebox.showerror("My products", "That listing could not be found for this account.", parent=store)
+                return
+
+        editor = tk.Toplevel(store)
+        editor.title("Edit product" if existing else "List a product")
+        editor.geometry("540x610")
+        editor.minsize(500, 560)
+        editor.configure(bg=UI["background"])
+        tk.Label(editor, text="Edit product" if existing else "List a product",
+                 font=("Segoe UI", 18, "bold"), bg=UI["background"],
+                 fg=UI["text"]).pack(anchor="w", padx=20, pady=(16, 2))
+        tk.Label(editor, text="Your listing and photo are saved for this Windows account.",
+                 bg=UI["background"], fg=UI["muted"]).pack(anchor="w", padx=20, pady=(0, 12))
+
+        form = tk.Frame(editor, bg=UI["surface"], padx=16, pady=12)
+        form.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        name_var = tk.StringVar(value=existing.get("name", "") if existing else "")
+        category_value = existing.get("category", "General") if existing else "General"
+        category_var_form = tk.StringVar(value=category_value)
+        price_var = tk.StringVar(value=f"{existing['price']:.2f}" if existing else "")
+        stock_var = tk.StringVar(value=str(existing.get("_stock", 1)) if existing else "1")
+        image_state = {"source": None,
+                       "filename": os.path.basename(existing.get("image", "")) if existing else ""}
+
+        def add_field(label, widget, row):
+            tk.Label(form, text=label, bg=UI["surface"], fg=UI["text"],
+                     font=("Segoe UI", 9, "bold")).grid(row=row, column=0, sticky="w", pady=5)
+            widget.grid(row=row, column=1, sticky="ew", pady=5)
+
+        name_entry = ttk.Entry(form, textvariable=name_var)
+        add_field("Product name", name_entry, 0)
+        category_entry = ttk.Entry(form, textvariable=category_var_form)
+        add_field("Category", category_entry, 1)
+        price_entry = ttk.Entry(form, textvariable=price_var)
+        add_field("Price ($)", price_entry, 2)
+        stock_entry = ttk.Entry(form, textvariable=stock_var)
+        add_field("Quantity", stock_entry, 3)
+
+        tk.Label(form, text="Description", bg=UI["surface"], fg=UI["text"],
+                 font=("Segoe UI", 9, "bold")).grid(row=4, column=0, sticky="nw", pady=5)
+        description = tk.Text(form, height=6, wrap="word", font=("Segoe UI", 10))
+        description.grid(row=4, column=1, sticky="ew", pady=5)
+        if existing:
+            description.insert("1.0", existing.get("desc", ""))
+
+        image_label_text = tk.StringVar(value=(image_state["filename"] or "No image selected"))
+        tk.Label(form, text="Product photo", bg=UI["surface"], fg=UI["text"],
+                 font=("Segoe UI", 9, "bold")).grid(row=5, column=0, sticky="nw", pady=5)
+        image_row = tk.Frame(form, bg=UI["surface"])
+        image_row.grid(row=5, column=1, sticky="ew", pady=5)
+        tk.Label(image_row, textvariable=image_label_text, bg=UI["surface"],
+                 fg=UI["muted"], wraplength=230, justify="left").pack(side="left", fill="x", expand=True)
+
+        def choose_image():
+            path = filedialog.askopenfilename(
+                parent=editor, title="Choose a product photo",
+                filetypes=[("Image files", "*.png *.jpg *.jpeg *.webp *.gif *.bmp")])
+            if not path:
+                return
+            extension = os.path.splitext(path)[1].casefold()
+            if extension not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                messagebox.showwarning("Product photo", "Choose a PNG, JPEG, WebP, GIF, or BMP image.", parent=editor)
+                return
+            try:
+                if os.path.getsize(path) > 8 * 1024 * 1024:
+                    raise ValueError("Product photos must be 8 MB or smaller.")
+                with Image.open(path) as image_file:
+                    if (image_file.width > 12000 or image_file.height > 12000
+                            or image_file.width * image_file.height > 40_000_000):
+                        raise ValueError("The image dimensions are too large.")
+                    image_file.verify()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Product photo", f"This image could not be used: {exc}", parent=editor)
+                return
+            image_state["source"] = path
+            image_label_text.set(os.path.basename(path))
+
+        ttk.Button(image_row, text="Browse…", command=choose_image).pack(side="right", padx=(6, 0))
+        form.columnconfigure(1, weight=1)
+
+        def save_listing():
+            name = name_var.get().strip()
+            category = category_var_form.get().strip() or "General"
+            description_text = description.get("1.0", "end-1c").strip()
+            try:
+                price = round(float(price_var.get().strip()), 2)
+                stock = int(stock_var.get().strip())
+            except (TypeError, ValueError, OverflowError):
+                messagebox.showwarning("Product details", "Enter a valid price and whole-number quantity.", parent=editor)
+                return
+            if not name or len(name) > 80:
+                messagebox.showwarning("Product details", "Product names must contain 1–80 characters.", parent=editor)
+                return
+            if not math.isfinite(price) or price <= 0 or price > 1_000_000:
+                messagebox.showwarning("Product details", "Price must be greater than $0 and no more than $1,000,000.", parent=editor)
+                return
+            if stock < 1 or stock > 9999:
+                messagebox.showwarning("Product details", "Quantity must be from 1 to 9,999.", parent=editor)
+                return
+            if len(category) > 40 or len(description_text) > 1500:
+                messagebox.showwarning("Product details", "Category is limited to 40 characters and description to 1,500.", parent=editor)
+                return
+
+            image_filename = image_state["filename"]
+            copied_image = None
+            if image_state["source"]:
+                try:
+                    os.makedirs(PRODUCT_IMAGES_FOLDER, exist_ok=True)
+                    image_filename = uuid.uuid4().hex + os.path.splitext(image_state["source"])[1].casefold()
+                    copied_image = managed_file_path(PRODUCT_IMAGES_FOLDER, image_filename)
+                    shutil.copyfile(image_state["source"], copied_image)
+                except (OSError, ValueError) as exc:
+                    messagebox.showerror("Product photo", f"Could not save the image in the project: {exc}", parent=editor)
+                    return
+
+            listing = {
+                "listing_id": existing["_listing_id"] if existing else uuid.uuid4().hex,
+                "seller_username": current_user,
+                "name": name,
+                "description": description_text,
+                "category": category,
+                "price": price,
+                "stock": stock,
+                "image_filename": image_filename,
+                "active": existing.get("_active", True) if existing else True,
+                "created_at": existing.get("_created_at") if existing else datetime.datetime.now().isoformat(timespec="seconds"),
+                "is_new": existing is None,
+            }
+            try:
+                save_marketplace_listing(listing)
+            except (OSError, ValueError) as exc:
+                if copied_image and os.path.exists(copied_image):
+                    try:
+                        os.remove(copied_image)
+                    except OSError:
+                        pass
+                messagebox.showerror("Listing", str(exc), parent=editor)
+                return
+            try:
+                reload_seller_products()
+                refresh_category_menu()
+                refresh_products(search_var.get())
+            except OSError as exc:
+                market_status_label.config(text=f"Listing saved; refresh failed: {exc}")
+                editor.destroy()
+                if on_saved:
+                    on_saved()
+                return
+            market_status_label.config(text=f"Listing saved: {name}")
+            editor.destroy()
+            if on_saved:
+                on_saved()
+
+        button_row = tk.Frame(editor, bg=UI["background"])
+        button_row.pack(fill="x", padx=16, pady=(0, 14))
+        ttk.Button(button_row, text="Save listing", style="Accent.TButton",
+                   command=save_listing).pack(side="right")
+        ttk.Button(button_row, text="Cancel", command=editor.destroy).pack(side="right", padx=8)
+        name_entry.focus_set()
+
+    def open_my_listings():
+        manager = tk.Toplevel(store)
+        manager.title("My products")
+        manager.geometry("760x460")
+        manager.minsize(620, 360)
+        manager.configure(bg=UI["background"])
+        tk.Label(manager, text="My products", font=("Segoe UI", 18, "bold"),
+                 bg=UI["background"], fg=UI["text"]).pack(anchor="w", padx=16, pady=(14, 2))
+        tk.Label(manager, text="Manage inventory, listing status, and NPC sales.",
+                 bg=UI["background"], fg=UI["muted"]).pack(anchor="w", padx=16, pady=(0, 10))
+        listing_box = tk.Listbox(manager, font=("Segoe UI", 10), height=14)
+        listing_box.pack(fill="both", expand=True, padx=16, pady=4)
+        listing_ids = []
+
+        def refresh_my_listings():
+            listing_box.delete(0, tk.END)
+            listing_ids.clear()
+            try:
+                own = [item for item in load_marketplace_listings()
+                       if item["_seller_username"].casefold() == current_user.casefold()]
+            except OSError as exc:
+                messagebox.showerror("My products", str(exc), parent=manager)
+                return
+            for item in own:
+                state = "Active" if item["_active"] else "Paused"
+                if item["_stock"] == 0:
+                    state = "Sold out"
+                listing_ids.append(item["_listing_id"])
+                listing_box.insert(tk.END,
+                    f"{item['name']}  ·  ${item['price']:.2f}  ·  stock {item['_stock']}  ·  "
+                    f"{item['_sales_count']} sold  ·  {state}")
+            if not own:
+                listing_box.insert(tk.END, "No listings yet — choose ‘New listing’ to add a product.")
+
+        def selected_listing():
+            selection = listing_box.curselection()
+            if not selection or selection[0] >= len(listing_ids):
+                messagebox.showinfo("My products", "Select one of your listings first.", parent=manager)
+                return None
+            return listing_ids[selection[0]]
+
+        def edit_selected():
+            selected_id = selected_listing()
+            if selected_id:
+                open_listing_editor(selected_id, on_saved=refresh_my_listings)
+
+        def toggle_selected():
+            selected_id = selected_listing()
+            if not selected_id:
+                return
+            try:
+                set_marketplace_listing_active(selected_id, current_user)
+                reload_seller_products()
+                refresh_category_menu()
+                refresh_products(search_var.get())
+                refresh_my_listings()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("My products", str(exc), parent=manager)
+
+        actions = tk.Frame(manager, bg=UI["background"])
+        actions.pack(fill="x", padx=16, pady=12)
+        ttk.Button(actions, text="New listing", style="Accent.TButton",
+                   command=lambda: open_listing_editor(on_saved=refresh_my_listings)).pack(side="left")
+        ttk.Button(actions, text="Edit selected", command=edit_selected).pack(side="left", padx=6)
+        ttk.Button(actions, text="Pause / resume", command=toggle_selected).pack(side="left", padx=6)
+        ttk.Button(actions, text="Refresh", command=refresh_my_listings).pack(side="right")
+        refresh_my_listings()
+
+    def open_wallet():
+        wallet = tk.Toplevel(store)
+        wallet.title("Demo banking")
+        wallet.geometry("760x500")
+        wallet.minsize(620, 400)
+        wallet.configure(bg=UI["background"])
+        tk.Label(wallet, text="Demo wallet", font=("Segoe UI", 18, "bold"),
+                 bg=UI["background"], fg=UI["text"]).pack(anchor="w", padx=16, pady=(14, 2))
+        tk.Label(wallet, text="Purchases use this balance; your sales and NPC orders add revenue here. No real payments are processed.",
+                 wraplength=700, justify="left", bg=UI["background"], fg=UI["muted"]).pack(
+                     anchor="w", padx=16, pady=(0, 8))
+        wallet_balance = tk.Label(wallet, text="", font=("Segoe UI", 14, "bold"),
+                                  bg=UI["surface"], fg=UI["text"], anchor="w", padx=12, pady=10)
+        wallet_balance.pack(fill="x", padx=16, pady=6)
+        transaction_row = tk.Frame(wallet, bg=UI["background"])
+        transaction_row.pack(fill="x", padx=16, pady=6)
+        amount_var = tk.StringVar()
+        ttk.Label(transaction_row, text="Amount ($)").pack(side="left", padx=(0, 6))
+        amount_entry = ttk.Entry(transaction_row, textvariable=amount_var, width=14)
+        amount_entry.pack(side="left", padx=(0, 8))
+        history = ttk.Treeview(wallet, columns=("date", "type", "amount", "details"),
+                               show="headings", height=12)
+        for column, title, width in (("date", "Date", 145), ("type", "Type", 110),
+                                     ("amount", "Amount", 95), ("details", "Details", 330)):
+            history.heading(column, text=title)
+            history.column(column, width=width, anchor="w")
+        history.pack(fill="both", expand=True, padx=16, pady=8)
+
+        def refresh_wallet():
+            try:
+                fresh_users = load_users()
+                users.clear()
+                users.update(fresh_users)
+                balance = float(users.get(current_user, {}).get("balance", 0))
+                wallet_balance.config(text=f"Available demo balance: ${balance:,.2f}")
+                balance_label.config(text=f"Balance: ${balance:,.2f}")
+                connection = _open_users_database()
+                try:
+                    rows = connection.execute(
+                        """SELECT created_at, kind, amount, description, counterparty
+                           FROM marketplace_transactions WHERE username=?
+                           ORDER BY transaction_id DESC LIMIT 100""", (current_user,)).fetchall()
+                finally:
+                    connection.close()
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                messagebox.showerror("Demo wallet", str(exc), parent=wallet)
+                return
+            history.delete(*history.get_children())
+            for created_at, kind, amount, description, counterparty in rows:
+                date_text = str(created_at).replace("T", " ")[:16]
+                detail = description + (f" · {counterparty}" if counterparty else "")
+                history.insert("", "end", values=(date_text, kind, f"${amount:+,.2f}", detail))
+
+        def wallet_action(direction):
+            try:
+                amount = round(float(amount_var.get().strip()), 2)
+                if not math.isfinite(amount) or amount <= 0 or amount > 100000:
+                    raise ValueError("Enter an amount greater than $0 and no more than $100,000.")
+                if direction == "deposit":
+                    apply_wallet_change(current_user, amount, "Demo deposit", "Added demo funds", "Demo payment")
+                else:
+                    apply_wallet_change(current_user, -amount, "Demo withdrawal", "Moved funds out of demo wallet", "Demo bank")
+                amount_var.set("")
+                refresh_wallet()
+            except (OSError, ValueError, TypeError) as exc:
+                messagebox.showwarning("Demo wallet", str(exc), parent=wallet)
+
+        ttk.Button(transaction_row, text="Add demo funds", style="Accent.TButton",
+                   command=lambda: wallet_action("deposit")).pack(side="left", padx=4)
+        ttk.Button(transaction_row, text="Withdraw demo funds",
+                   command=lambda: wallet_action("withdraw")).pack(side="left", padx=4)
+        refresh_wallet()
+
+    # Checkout: deduct balance, save order, start delivery simulation
+    def checkout():
+        if not cart:
+            messagebox.showwarning("Checkout", "Cart is empty.", parent=store)
+            return
+        try:
+            order, balance = process_marketplace_checkout(
+                current_user, cart, applied_coupon["discount"])
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showwarning("Checkout", str(exc), parent=store)
+            return
+        users.setdefault(current_user, {})["balance"] = balance
+        users[current_user].setdefault("orders", []).append(order)
+        cart.clear()
+        applied_coupon.update(code=None, discount=0.0)
+        coupon_var.set("")
+        view_cart()
+        balance_label.config(text=f"Balance: ${balance:,.2f}")
+        reload_seller_products()
+        refresh_category_menu()
+        refresh_products(search_var.get())
+        market_status_label.config(text=f"Order placed · ${order['total']:,.2f} charged to demo wallet")
+        messagebox.showinfo("Checkout", f"Order placed. Order ID: {order['id']}\n\nPaid from your demo wallet: ${order['total']:,.2f}", parent=store)
+        # start delivery simulation for this order
+        threading.Thread(target=simulate_delivery, args=(current_user, order["id"]), daemon=True).start()
+
+    # Show orders
+    def show_orders():
+        try:
+            fresh_users = load_users()
+            users.clear()
+            users.update(fresh_users)
+        except OSError as exc:
+            messagebox.showerror("Your Orders", str(exc), parent=store)
+            return
+        u = users.get(current_user, {})
+        orders = u.get("orders", [])
+        ord_win = tk.Toplevel(store)
+        ord_win.title("Your Orders")
+        ord_win.geometry("500x400")
+        lb = tk.Listbox(ord_win, width=80, height=20)
+        lb.pack(fill="both", expand=True)
+        for o in orders[::-1]:
+            lb.insert(tk.END, f"{o['id']} - {o['status']} - ${o['total']:.2f} - {o['time']}")
+
+    # Delivery simulation (updates order status over time)
+    def simulate_delivery(user, order_id):
+        # Update only the matching order row data, avoiding a stale full-account rewrite.
+        steps = ["Processing", "Shipped", "Out for Delivery", "Delivered"]
+        for s in steps:
+            connection = None
+            try:
+                connection = _open_users_database()
+                with connection:
+                    row = connection.execute(
+                        "SELECT orders_json FROM accounts WHERE username=?", (user,)).fetchone()
+                    if row:
+                        saved_orders = _deserialize_account_data(row[0], "orders")
+                        if isinstance(saved_orders, list):
+                            changed = False
+                            for saved_order in saved_orders:
+                                if isinstance(saved_order, dict) and saved_order.get("id") == order_id:
+                                    saved_order["status"] = s
+                                    changed = True
+                            if changed:
+                                connection.execute(
+                                    "UPDATE accounts SET orders_json=? WHERE username=?",
+                                    (_serialize_account_data(saved_orders, "orders"), user))
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+            finally:
+                if connection is not None:
+                    connection.close()
+            time.sleep(6)
+
+    def schedule_npc_purchase(delay_seconds=None):
+        if npc_timer["closed"]:
+            return
+        if delay_seconds is None:
+            delay_seconds = max(15, min(300, int(random.expovariate(1 / 75))))
+        try:
+            npc_timer["after_id"] = store.after(delay_seconds * 1000, npc_purchase_cycle)
+        except tk.TclError:
+            npc_timer["closed"] = True
+
+    def npc_purchase_cycle():
+        if npc_timer["closed"]:
+            return
+        try:
+            sale = process_npc_marketplace_purchase()
+            if sale and sale["seller"].casefold() == current_user.casefold():
+                users.setdefault(current_user, {})["balance"] = sale["balance"]
+                balance_label.config(text=f"Balance: ${sale['balance']:,.2f}")
+                market_status_label.config(
+                    text=f"NPC {sale['buyer']} bought {sale['quantity']} × {sale['name']} · +${sale['amount']:,.2f}")
+                reload_seller_products()
+                refresh_category_menu()
+                refresh_products(search_var.get())
+            elif sale:
+                market_status_label.config(text=f"NPC purchase recorded for seller {sale['seller']}.")
+        except (OSError, ValueError, tk.TclError) as exc:
+            try:
+                market_status_label.config(text=f"NPC market paused: {exc}")
+            except tk.TclError:
+                npc_timer["closed"] = True
+        schedule_npc_purchase()
+
+    def close_marketplace():
+        npc_timer["closed"] = True
+        if npc_timer["after_id"] is not None:
+            try:
+                store.after_cancel(npc_timer["after_id"])
+            except tk.TclError:
+                pass
+        store.destroy()
+
+    def marketplace_destroyed(event):
+        if event.widget is store:
+            npc_timer["closed"] = True
+            if npc_timer["after_id"] is not None:
+                try:
+                    store.after_cancel(npc_timer["after_id"])
+                except tk.TclError:
+                    pass
+
+    store.bind("<Destroy>", marketplace_destroyed, add="+")
+
+    # Image zoom
+    def zoom_image(path):
+        if not os.path.exists(path):
+            return
+        z = tk.Toplevel(store)
+        z.title("Image Preview")
+        img = Image.open(path)
+        w, h = img.size
+        # limit preview size
+        max_w, max_h = 800, 600
+        scale = min(max_w / w, max_h / h, 1.0)
+        img = img.resize((int(w*scale), int(h*scale)), Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(img)
+        lbl = tk.Label(z, image=photo)
+        lbl.image = photo
+        lbl.pack()
+
+    # Toggle theme
+    def toggle_theme():
+        nonlocal dark_mode
+        dark_mode = not dark_mode
+        bg = "#222" if dark_mode else "white"
+        fg = "white" if dark_mode else "black"
+        store.configure(bg=bg)
+        for widget in store.winfo_children():
+            try:
+                widget.configure(bg=bg)
+            except Exception:
+                pass
+        # update labels explicitly
+        detail_label.configure(bg=bg, fg=fg)
+        image_label.configure(bg=bg)
+        product_frame.configure(bg=bg)
+        right_frame.configure(bg=bg)
+        toolbar.configure(bg=bg)
+
+    # Logout
+    def logout():
+        global current_user
+        if messagebox.askyesno("Logout", "Do you want to log out?"):
+            current_user = None
+            close_marketplace()
+
+    # Initialize UI state
+    store.protocol("WM_DELETE_WINDOW", close_marketplace)
+    refresh_products()
+    refresh_wishlist()
+    view_cart()
+    schedule_npc_purchase(random.randint(18, 42))
+#--- User Management ---
+def hash_password(password, salt=None):
+    salt_bytes = bytes.fromhex(salt) if salt else os.urandom(16)
+    if len(salt_bytes) != 16:
+        raise ValueError("Invalid password salt.")
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, 200_000)
+    return salt_bytes.hex(), digest.hex()
+
+
+def _open_users_database():
+    connection = None
+    try:
+        connection = sqlite3.connect(USERS_DB_FILE, timeout=10)
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS accounts (
+                   username TEXT PRIMARY KEY COLLATE NOCASE,
+                   password_salt TEXT NOT NULL DEFAULT '',
+                   password_hash TEXT NOT NULL DEFAULT '',
+                   balance REAL NOT NULL DEFAULT 1000,
+                   cards_json TEXT NOT NULL DEFAULT '[]',
+                   orders_json TEXT NOT NULL DEFAULT '[]',
+                   wishlist_json TEXT NOT NULL DEFAULT '[]',
+                   extra_json TEXT NOT NULL DEFAULT '{}'
+               )""")
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS marketplace_listings (
+                   listing_id TEXT PRIMARY KEY,
+                   seller_username TEXT NOT NULL COLLATE NOCASE,
+                   name TEXT NOT NULL,
+                   description TEXT NOT NULL DEFAULT '',
+                   category TEXT NOT NULL DEFAULT 'General',
+                   price REAL NOT NULL CHECK(price > 0),
+                   stock INTEGER NOT NULL DEFAULT 1 CHECK(stock >= 0),
+                   image_filename TEXT NOT NULL DEFAULT '',
+                   active INTEGER NOT NULL DEFAULT 1,
+                   sales_count INTEGER NOT NULL DEFAULT 0,
+                   rating REAL NOT NULL DEFAULT 0,
+                   reviews_json TEXT NOT NULL DEFAULT '[]',
+                   created_at TEXT NOT NULL
+               )""")
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS marketplace_transactions (
+                   transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   username TEXT NOT NULL COLLATE NOCASE,
+                   kind TEXT NOT NULL,
+                   amount REAL NOT NULL,
+                   description TEXT NOT NULL,
+                   counterparty TEXT NOT NULL DEFAULT '',
+                   created_at TEXT NOT NULL
+               )""")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_market_transactions_user "
+            "ON marketplace_transactions(username, transaction_id DESC)")
+        connection.commit()
+        return connection
+    except sqlite3.Error as exc:
+        if connection is not None:
+            connection.close()
+        raise OSError(f"Could not open the local account database: {exc}") from exc
+
+
+def _serialize_account_data(value, label):
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Could not store account {label}.") from exc
+
+
+def _user_record_to_database_row(username, record):
+    if not isinstance(username, str) or not username.strip():
+        raise ValueError("Account usernames must be non-empty text.")
+    if not isinstance(record, dict):
+        raise ValueError(f"Account data for {username!r} is invalid.")
+
+    profile = dict(record)
+    salt = profile.pop("password_salt", "")
+    digest = profile.pop("password_hash", "")
+    if "password" in profile:
+        raise ValueError("Plain-text passwords are not supported; change the password in Settings.")
+    if bool(salt) != bool(digest):
+        raise ValueError(f"Password data for {username!r} is incomplete.")
+
+    balance = profile.pop("balance", 1000)
+    try:
+        balance = float(balance)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Balance data for {username!r} is invalid.") from exc
+    cards = profile.pop("cards", [])
+    orders = profile.pop("orders", [])
+    wishlist = profile.pop("wishlist", [])
+    return (
+        username.strip(), str(salt), str(digest), balance,
+        _serialize_account_data(cards, "cards"),
+        _serialize_account_data(orders, "orders"),
+        _serialize_account_data(wishlist, "wishlist"),
+        _serialize_account_data(profile, "profile"),
+    )
+
+
+def _deserialize_account_data(value, label):
+    try:
+        return json.loads(value)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"The saved account {label} data is damaged.") from exc
+
+
+def load_users():
+    connection = _open_users_database()
+    try:
+        users = {}
+        rows = connection.execute(
+            """SELECT username, password_salt, password_hash, balance,
+                      cards_json, orders_json, wishlist_json, extra_json
+               FROM accounts ORDER BY rowid""").fetchall()
+        for username, salt, digest, balance, cards, orders, wishlist, extra in rows:
+            profile = _deserialize_account_data(extra, "profile")
+            if not isinstance(profile, dict):
+                raise ValueError(f"Saved account data for {username!r} is invalid.")
+            profile.update({
+                "balance": balance,
+                "cards": _deserialize_account_data(cards, "cards"),
+                "orders": _deserialize_account_data(orders, "orders"),
+                "wishlist": _deserialize_account_data(wishlist, "wishlist"),
+            })
+            if salt and digest:
+                profile["password_salt"] = salt
+                profile["password_hash"] = digest
+            users[username] = profile
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not read the local account database: {exc}") from exc
+    finally:
+        connection.close()
+    return users
+
+def save_users(users):
+    """Save profile fields without clobbering live wallet or order updates."""
+    if not isinstance(users, dict):
+        raise ValueError("Local account data must be a username-to-account mapping.")
+    connection = _open_users_database()
+    try:
+        with connection:
+            for username, record in users.items():
+                row = _user_record_to_database_row(username, record)
+                connection.execute(
+                    """INSERT INTO accounts
+                       (username, password_salt, password_hash, balance,
+                        cards_json, orders_json, wishlist_json, extra_json)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(username) DO UPDATE SET
+                           password_salt=excluded.password_salt,
+                           password_hash=excluded.password_hash,
+                           cards_json=excluded.cards_json,
+                           wishlist_json=excluded.wishlist_json,
+                           extra_json=excluded.extra_json""", row)
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not save the local account database: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def load_marketplace_listings():
+    connection = _open_users_database()
+    try:
+        rows = connection.execute(
+            """SELECT listing_id, seller_username, name, description, category,
+                      price, stock, image_filename, active, sales_count, rating,
+                      reviews_json, created_at
+               FROM marketplace_listings ORDER BY created_at DESC""").fetchall()
+        listings = []
+        for row in rows:
+            (listing_id, seller, name, description, category, price, stock,
+             image_filename, active, sales_count, rating, reviews_json, created_at) = row
+            image_path = ""
+            if image_filename:
+                try:
+                    image_path = managed_file_path(PRODUCT_IMAGES_FOLDER, image_filename)
+                except ValueError:
+                    image_path = ""
+            try:
+                reviews = json.loads(reviews_json)
+                if not isinstance(reviews, list):
+                    reviews = []
+            except (TypeError, json.JSONDecodeError):
+                reviews = []
+            listings.append({
+                "_listing_id": listing_id,
+                "_seller_username": seller,
+                "_stock": stock,
+                "_active": bool(active),
+                "_sales_count": sales_count,
+                "_created_at": created_at,
+                "name": name,
+                "desc": description,
+                "category": category,
+                "price": price,
+                "rating": float(rating or 0),
+                "reviews": reviews,
+                "image": image_path,
+            })
+        return listings
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not read marketplace listings: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def save_marketplace_listing(listing):
+    required = ("listing_id", "seller_username", "name", "description", "category",
+                "price", "stock", "image_filename", "active", "created_at")
+    if not isinstance(listing, dict) or any(key not in listing for key in required):
+        raise ValueError("The product listing is incomplete.")
+    connection = _open_users_database()
+    try:
+        with connection:
+            if listing.get("is_new"):
+                connection.execute(
+                    """INSERT INTO marketplace_listings
+                       (listing_id, seller_username, name, description, category,
+                        price, stock, image_filename, active, sales_count, rating,
+                        reviews_json, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '[]', ?)""",
+                    (listing["listing_id"], listing["seller_username"], listing["name"],
+                     listing["description"], listing["category"], listing["price"],
+                     listing["stock"], listing["image_filename"], int(listing["active"]),
+                     listing["created_at"]))
+            else:
+                cursor = connection.execute(
+                    """UPDATE marketplace_listings
+                       SET name=?, description=?, category=?, price=?, stock=?,
+                           image_filename=?, active=?
+                       WHERE listing_id=? AND seller_username=?""",
+                    (listing["name"], listing["description"], listing["category"],
+                     listing["price"], listing["stock"], listing["image_filename"],
+                     int(listing["active"]), listing["listing_id"], listing["seller_username"]))
+                if cursor.rowcount != 1:
+                    raise ValueError("This listing no longer belongs to the signed-in account.")
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not save the product listing: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def save_marketplace_review(listing_id, reviewer, rating, text):
+    connection = _open_users_database()
+    try:
+        with connection:
+            row = connection.execute(
+                "SELECT seller_username, reviews_json FROM marketplace_listings WHERE listing_id=?",
+                (listing_id,)).fetchone()
+            if row is None:
+                raise ValueError("That listing is no longer available.")
+            seller, saved_reviews = row
+            if seller.casefold() == reviewer.casefold():
+                raise ValueError("You cannot review your own listing.")
+            reviews = json.loads(saved_reviews)
+            if not isinstance(reviews, list):
+                reviews = []
+            cleaned_reviews = []
+            for review in reviews:
+                if not isinstance(review, dict):
+                    continue
+                try:
+                    saved_rating = int(review.get("rating", 0))
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= saved_rating <= 5:
+                    cleaned_reviews.append({"user": str(review.get("user", "")),
+                                            "rating": saved_rating,
+                                            "text": str(review.get("text", ""))})
+            reviews = cleaned_reviews
+            reviews.append({"user": reviewer, "rating": int(rating), "text": str(text)})
+            average = sum(review["rating"] for review in reviews) / len(reviews)
+            connection.execute(
+                "UPDATE marketplace_listings SET reviews_json=?, rating=? WHERE listing_id=?",
+                (_serialize_account_data(reviews, "listing reviews"), average, listing_id))
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not save the product review: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def apply_wallet_change(username, amount, kind, description, counterparty=""):
+    """Atomically adjust the demo wallet and append a bank ledger entry."""
+    connection = _open_users_database()
+    try:
+        with connection:
+            row = connection.execute(
+                "SELECT balance FROM accounts WHERE username=?", (username,)).fetchone()
+            if row is None:
+                raise ValueError("The signed-in account could not be found.")
+            balance = float(row[0])
+            amount = round(float(amount), 2)
+            if not math.isfinite(amount) or amount == 0:
+                raise ValueError("Enter a valid amount greater than zero.")
+            if balance + amount < -0.0001:
+                raise ValueError("There are not enough funds in the demo wallet.")
+            new_balance = round(balance + amount, 2)
+            connection.execute("UPDATE accounts SET balance=? WHERE username=?",
+                               (new_balance, username))
+            connection.execute(
+                """INSERT INTO marketplace_transactions
+                   (username, kind, amount, description, counterparty, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (username, kind, amount, description, counterparty,
+                 datetime.datetime.now().isoformat(timespec="seconds")))
+        return new_balance
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not update the demo wallet: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def process_npc_marketplace_purchase():
+    """Simulate one NPC purchase, updating listing stock and seller wallet together."""
+    connection = _open_users_database()
+    try:
+        with connection:
+            listings = connection.execute(
+                """SELECT listing_id, seller_username, name, price, stock
+                   FROM marketplace_listings WHERE active=1 AND stock>0""").fetchall()
+            if not listings:
+                return None
+            listing_id, seller, name, price, stock = random.choice(listings)
+            quantity = random.randint(1, min(int(stock), 3))
+            amount = round(float(price) * quantity, 2)
+            updated = connection.execute(
+                """UPDATE marketplace_listings
+                   SET stock=stock-?, sales_count=sales_count+?
+                   WHERE listing_id=? AND active=1 AND stock>=?""",
+                (quantity, quantity, listing_id, quantity))
+            if updated.rowcount != 1:
+                return None
+            seller_row = connection.execute(
+                "SELECT balance FROM accounts WHERE username=?", (seller,)).fetchone()
+            if seller_row is None:
+                raise ValueError("The seller account for this listing no longer exists.")
+            new_balance = round(float(seller_row[0]) + amount, 2)
+            connection.execute("UPDATE accounts SET balance=? WHERE username=?",
+                               (new_balance, seller))
+            buyer_name = random.choice(("Avery", "Jordan", "Riley", "Casey", "Morgan", "Taylor"))
+            buyer = f"{buyer_name}-{random.randint(100, 999)}"
+            connection.execute(
+                """INSERT INTO marketplace_transactions
+                   (username, kind, amount, description, counterparty, created_at)
+                   VALUES (?, 'NPC sale', ?, ?, ?, ?)""",
+                (seller, amount, f"Sold {quantity} × {name}", buyer,
+                 datetime.datetime.now().isoformat(timespec="seconds")))
+        return {"listing_id": listing_id, "seller": seller, "name": name,
+                "quantity": quantity, "amount": amount, "buyer": buyer,
+                "balance": new_balance}
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not complete the simulated NPC sale: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def set_marketplace_listing_active(listing_id, seller_username):
+    connection = _open_users_database()
+    try:
+        with connection:
+            row = connection.execute(
+                "SELECT active FROM marketplace_listings WHERE listing_id=? AND seller_username=?",
+                (listing_id, seller_username)).fetchone()
+            if row is None:
+                raise ValueError("That listing could not be found for this account.")
+            next_state = 0 if row[0] else 1
+            cursor = connection.execute(
+                "UPDATE marketplace_listings SET active=? WHERE listing_id=? AND seller_username=?",
+                (next_state, listing_id, seller_username))
+            if cursor.rowcount != 1:
+                raise ValueError("The listing status could not be changed.")
+        return bool(next_state)
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not update listing status: {exc}") from exc
+    finally:
+        connection.close()
+
+
+def process_marketplace_checkout(username, cart, discount):
+    """Charge the buyer and credit seller wallets in one SQLite transaction."""
+    connection = _open_users_database()
+    order_id = "ORD-" + uuid.uuid4().hex[:10].upper()
+    try:
+        with connection:
+            buyer_row = connection.execute(
+                "SELECT balance, orders_json FROM accounts WHERE username=?", (username,)).fetchone()
+            if buyer_row is None:
+                raise ValueError("The buyer account could not be found.")
+            balance, orders_json = float(buyer_row[0]), buyer_row[1]
+            order_items = []
+            listing_updates = []
+            subtotal = 0.0
+            for item in cart:
+                product = item["product"]
+                quantity = int(item["qty"])
+                if quantity < 1:
+                    raise ValueError("Cart quantity is invalid.")
+                listing_id = product.get("_listing_id")
+                seller = None
+                if listing_id:
+                    listing_row = connection.execute(
+                        """SELECT seller_username, name, price, stock, active
+                           FROM marketplace_listings WHERE listing_id=?""", (listing_id,)).fetchone()
+                    if listing_row is None:
+                        raise ValueError(f"{product.get('name', 'A listing')} is no longer available.")
+                    seller, name, price, stock, active = listing_row
+                    if not active or int(stock) < quantity:
+                        raise ValueError(f"Not enough stock remains for {name}.")
+                    if str(seller).casefold() == username.casefold():
+                        raise ValueError("You cannot purchase your own listing.")
+                    listing_updates.append((listing_id, seller, name, float(price), quantity))
+                else:
+                    name, price = str(product["name"]), float(product["price"])
+                line_subtotal = round(price * quantity, 2)
+                subtotal += line_subtotal
+                order_items.append({"name": name, "qty": quantity, "price": price,
+                                    "seller": seller or "Tkinter OS Store"})
+
+            discount = min(1.0, max(0.0, float(discount)))
+            total = round(subtotal * (1.0 - discount), 2)
+            if balance + 0.0001 < total:
+                raise ValueError(f"Insufficient wallet balance. Need ${total:,.2f}; available ${balance:,.2f}.")
+            orders = _deserialize_account_data(orders_json, "orders")
+            if not isinstance(orders, list):
+                raise ValueError("The saved order history is invalid.")
+
+            for listing_id, seller, name, price, quantity in listing_updates:
+                updated = connection.execute(
+                    """UPDATE marketplace_listings
+                       SET stock=stock-?, sales_count=sales_count+?
+                       WHERE listing_id=? AND active=1 AND stock>=?""",
+                    (quantity, quantity, listing_id, quantity))
+                if updated.rowcount != 1:
+                    raise ValueError(f"Stock changed while checking out {name}. Please review your cart.")
+                seller_amount = round(price * quantity * (1.0 - discount), 2)
+                seller_balance = connection.execute(
+                    "SELECT balance FROM accounts WHERE username=?", (seller,)).fetchone()
+                if seller_balance is None:
+                    raise ValueError(f"The seller account for {name} could not be found.")
+                connection.execute("UPDATE accounts SET balance=? WHERE username=?",
+                                   (round(float(seller_balance[0]) + seller_amount, 2), seller))
+                connection.execute(
+                    """INSERT INTO marketplace_transactions
+                       (username, kind, amount, description, counterparty, created_at)
+                       VALUES (?, 'Product sale', ?, ?, ?, ?)""",
+                    (seller, seller_amount, f"Sold {quantity} × {name}", username,
+                     datetime.datetime.now().isoformat(timespec="seconds")))
+
+            order = {"id": order_id, "items": order_items, "total": total,
+                     "status": "Processing", "time": datetime.datetime.now().isoformat()}
+            orders.append(order)
+            connection.execute("UPDATE accounts SET balance=?, orders_json=? WHERE username=?",
+                               (round(balance - total, 2), _serialize_account_data(orders, "orders"), username))
+            connection.execute(
+                """INSERT INTO marketplace_transactions
+                   (username, kind, amount, description, counterparty, created_at)
+                   VALUES (?, 'Purchase', ?, ?, 'Tkinter OS Store', ?)""",
+                (username, -total, f"Order {order_id}",
+                 datetime.datetime.now().isoformat(timespec="seconds")))
+        return order, round(balance - total, 2)
+    except sqlite3.Error as exc:
+        raise OSError(f"Could not complete checkout: {exc}") from exc
+    finally:
+        connection.close()
+
+def login_screen():
+    global current_user
+    if current_user:   # Existing session is already active.
+        open_amazon(current_user)
+        return
+
+    login_win = tk.Toplevel(root)
+    login_win.title("Amazon Login")
+    login_win.geometry("400x300")
+    login_win.configure(bg=UI["background"])
+
+    tk.Label(login_win, text="Username").pack(pady=5)
+    user_entry = tk.Entry(login_win)
+    user_entry.pack(pady=5)
+
+    tk.Label(login_win, text="Password").pack(pady=5)
+    pass_entry = tk.Entry(login_win, show="*")
+    pass_entry.pack(pady=5)
+
+    def login():
+        global current_user
+        users = load_users()
+        u, password = user_entry.get().strip(), pass_entry.get()
+        if not u:
+            messagebox.showwarning("Login", "Enter your username.", parent=login_win)
+            return
+        if len(password) > 128:
+            messagebox.showwarning("Login", "Password is too long.", parent=login_win)
+            return
+        lock_key = u.casefold()[:64]
+        attempt = LOGIN_ATTEMPTS.get(lock_key, {})
+        remaining = attempt.get("locked_until", 0) - time.monotonic()
+        if remaining > 0:
+            messagebox.showwarning("Sign-in temporarily locked",
+                                   f"Try again in {int(remaining + 0.99)} seconds.",
+                                   parent=login_win)
+            return
+        user_key = next((saved for saved in users
+                         if isinstance(saved, str) and saved.casefold() == u.casefold()), None)
+        record = users.get(user_key, {}) if user_key is not None else {}
+        if not isinstance(record, dict):
+            record = {}
+        valid = False
+        if record.get("password_hash") and record.get("password_salt"):
+            try:
+                salt, digest = hash_password(password, record["password_salt"])
+                valid = hmac.compare_digest(digest, str(record["password_hash"]))
+            except (TypeError, ValueError):
+                valid = False
+        elif "password" in record:
+            stored_password = str(record.get("password", ""))
+            valid = hmac.compare_digest(stored_password.encode("utf-8"), password.encode("utf-8"))
+            if valid:
+                salt, digest = hash_password(password)
+                record["password_salt"] = salt
+                record["password_hash"] = digest
+                record.pop("password", None)
+                save_users(users)
+        if valid:
+            LOGIN_ATTEMPTS.pop(lock_key, None)
+            current_user = user_key
+            login_win.destroy()
+            open_amazon(user_key)
+        else:
+            failed = LOGIN_ATTEMPTS.get(lock_key, {}).get("failures", 0) + 1
+            if failed >= LOGIN_FAILURE_LIMIT:
+                LOGIN_ATTEMPTS[lock_key] = {
+                    "failures": 0,
+                    "locked_until": time.monotonic() + LOGIN_LOCKOUT_SECONDS,
+                }
+                messagebox.showwarning(
+                    "Sign-in temporarily locked",
+                    f"Too many failed attempts. Try again in {LOGIN_LOCKOUT_SECONDS} seconds.",
+                    parent=login_win)
+            else:
+                LOGIN_ATTEMPTS[lock_key] = {"failures": failed, "locked_until": 0}
+                messagebox.showwarning("Login Failed", "Invalid credentials", parent=login_win)
+
+    def register():
+        users = load_users()
+        u, password = user_entry.get().strip(), pass_entry.get()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", u):
+            messagebox.showwarning("Registration",
+                "Use a 3–32 character username with letters, numbers, dots, dashes, or underscores.",
+                parent=login_win)
+            return
+        if len(password) < 12:
+            messagebox.showwarning("Registration", "Use a password with at least 12 characters.", parent=login_win)
+            return
+        if len(password) > 128:
+            messagebox.showwarning("Registration", "Passwords can be at most 128 characters.", parent=login_win)
+            return
+        confirmation = simpledialog.askstring(
+            "Registration", "Confirm the new password:", show="*", parent=login_win)
+        if confirmation is None:
+            return
+        if not hmac.compare_digest(password.encode("utf-8"), confirmation.encode("utf-8")):
+            messagebox.showwarning("Registration", "The passwords do not match.", parent=login_win)
+            return
+        if any(isinstance(existing, str) and existing.casefold() == u.casefold()
+               for existing in users):
+            messagebox.showwarning("Error", "User already exists", parent=login_win)
+            return
+        salt, digest = hash_password(password)
+        users[u] = {"password_salt": salt, "password_hash": digest,
+                    "balance": 1000, "cards": [], "orders": [], "wishlist": []}
+        try:
+            save_users(users)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Registration", f"Could not save the account: {exc}", parent=login_win)
+            return
+        messagebox.showinfo("Registered", "Account created successfully!", parent=login_win)
+
+    tk.Button(login_win, text="Login", command=login).pack(pady=10)
+    tk.Button(login_win, text="Register", command=register).pack(pady=5)
+
+
+def unlock_desktop_for_recovery():
+    """Unlock only the simulated desktop as Guest, without signing in an account."""
+    global current_user, desktop_authenticated, desktop_user
+    if desktop_authenticated:
+        return False
+    panel = desktop_login_gate.get("panel")
+    if panel is None or not panel.winfo_exists():
+        return False
+    startup = desktop_login_gate.get("startup", False)
+    current_user = None
+    desktop_user = None
+    desktop_authenticated = True
+    panel.destroy()
+    desktop_login_gate.update(panel=None, startup=False)
+    if startup and boot_state.get("booting") and not boot_state.get("setup_open"):
+        boot_state["advance_id"] = root.after(BOOT_TICK_MS, advance_boot)
+    return True
+
+
+def open_project_recovery_console(event=None):
+    """Show a small allowlisted command prompt while the app desktop is locked."""
+    global recovery_console_window
+    if desktop_authenticated:
+        return None
+    if recovery_console_window is not None:
+        try:
+            if recovery_console_window.winfo_exists():
+                recovery_console_window.lift()
+                recovery_console_window.focus_force()
+                return "break"
+        except tk.TclError:
+            pass
+        recovery_console_window = None
+
+    console = tk.Toplevel(root)
+    recovery_console_window = console
+    console.title("Tkinter OS Recovery Console")
+    console.geometry("650x360")
+    console.minsize(500, 280)
+    console.configure(bg="#101827")
+    console.transient(root)
+
+    output = tk.Text(console, bg="#080d14", fg="#c7f9cc", insertbackground="white",
+                     font=("Consolas", 10), wrap="word", height=14, state="disabled")
+    output.pack(fill="both", expand=True, padx=12, pady=(12, 6))
+    command_entry = ttk.Entry(console)
+    command_entry.pack(fill="x", padx=12, pady=(0, 12))
+
+    def write_line(text):
+        output.configure(state="normal")
+        output.insert("end", text + "\n")
+        output.see("end")
+        output.configure(state="disabled")
+
+    def close_console():
+        global recovery_console_window
+        if recovery_console_window is console:
+            recovery_console_window = None
+        console.destroy()
+
+    def run_project_command(event=None):
+        command = command_entry.get().strip().casefold()
+        command_entry.delete(0, "end")
+        write_line(f"> {command}")
+        if command in ("help", "?"):
+            write_line("Available commands:")
+            write_line("  help          Show this list")
+            write_line("  tkos-unlock   Open the simulated desktop in Guest/Recovery mode")
+            write_line("  exit          Close this console")
+        elif command == "exit":
+            close_console()
+        elif command == "tkos-unlock":
+            approved = messagebox.askyesno(
+                "Guest / Recovery mode",
+                "Unlock this app's simulated desktop as Guest? This does not sign in to or reveal any named account.\n\n"
+                "Use the normal username and password to access account-specific data.",
+                parent=console)
+            if approved and unlock_desktop_for_recovery():
+                write_line("Desktop unlocked in Guest/Recovery mode. Named accounts remain signed out.")
+                console.after(700, close_console)
+            elif approved:
+                write_line("The sign-in screen is no longer available. Close and reopen the console.")
+            else:
+                write_line("Unlock cancelled.")
+        elif command:
+            write_line("Command not recognized. Enter 'help' for available project commands.")
+        return "break" if event else None
+
+    console.protocol("WM_DELETE_WINDOW", close_console)
+    write_line("Tkinter OS project recovery console")
+    write_line("This accepts only the listed project commands; it does not run Windows commands or Python code.")
+    write_line("Enter 'help' to see commands.")
+    command_entry.bind("<Return>", run_project_command)
+    command_entry.focus_set()
+    return "break"
+
+
+def desktop_login_screen(startup=False):
+    """Cover the simulated desktop until an app-local account signs in."""
+    panel = tk.Frame(root, bg="#101827")
+    desktop_login_gate.update(panel=panel, startup=startup)
+    panel.place(relwidth=1, relheight=1)
+    panel.lift()
+    card = tk.Frame(panel, bg=UI["surface"], padx=34, pady=28,
+                    highlightthickness=1, highlightbackground=UI["border"])
+    card.place(relx=0.5, rely=0.48, anchor="center")
+    tk.Label(card, text="Tkinter OS", font=("Segoe UI", 24, "bold"),
+             bg=UI["surface"], fg=UI["text"]).pack(pady=(0, 3))
+    tk.Label(card, text="Sign in to unlock this app's desktop",
+             bg=UI["surface"], fg=UI["muted"]).pack(pady=(0, 16))
+    username_entry = ttk.Entry(card, width=34)
+    username_entry.pack(fill="x", pady=5, ipady=3)
+    username_entry.insert(0, "Username")
+    password_entry = ttk.Entry(card, width=34, show="*")
+    password_entry.pack(fill="x", pady=5, ipady=3)
+
+    try:
+        users_present = bool(load_users())
+    except Exception:
+        users_present = True
+    hint = "Use your existing app account." if users_present else "First use? Create a local app account below."
+    tk.Label(card, text=hint, bg=UI["surface"], fg=UI["muted"]).pack(pady=(6, 10))
+    tk.Label(card, text="Press F5 for project recovery commands (Guest mode only).",
+             bg=UI["surface"], fg=UI["muted"]).pack(pady=(0, 6))
+
+    def finish_sign_in(user_key):
+        global current_user, desktop_authenticated, desktop_user, recovery_console_window
+        current_user = user_key
+        desktop_user = user_key
+        desktop_authenticated = True
+        panel.destroy()
+        desktop_login_gate.update(panel=None, startup=False)
+        if recovery_console_window is not None:
+            try:
+                recovery_console_window.destroy()
+            except tk.TclError:
+                pass
+            recovery_console_window = None
+        if startup and boot_state.get("booting") and not boot_state.get("setup_open"):
+            boot_state["advance_id"] = root.after(BOOT_TICK_MS, advance_boot)
+
+    def authenticate(event=None):
+        username, password = username_entry.get().strip(), password_entry.get()
+        if username == "Username":
+            username = ""
+        if not username or len(password) > 128:
+            messagebox.showwarning("Sign in", "Enter a username and a password of at most 128 characters.", parent=panel)
+            return "break" if event else None
+        lock_key = username.casefold()[:64]
+        attempt = LOGIN_ATTEMPTS.get(lock_key, {})
+        remaining = attempt.get("locked_until", 0) - time.monotonic()
+        if remaining > 0:
+            messagebox.showwarning("Sign-in temporarily locked",
+                                   f"Try again in {int(remaining + 0.99)} seconds.", parent=panel)
+            return "break" if event else None
+        try:
+            users = load_users()
+        except Exception as exc:
+            messagebox.showerror("Sign in", f"Could not read local accounts: {exc}", parent=panel)
+            return "break" if event else None
+        user_key = next((saved for saved in users if isinstance(saved, str)
+                         and saved.casefold() == username.casefold()), None)
+        record = users.get(user_key, {}) if user_key else {}
+        valid = False
+        if isinstance(record, dict):
+            if record.get("password_hash") and record.get("password_salt"):
+                try:
+                    _, digest = hash_password(password, record["password_salt"])
+                    valid = hmac.compare_digest(digest, str(record["password_hash"]))
+                except (TypeError, ValueError):
+                    valid = False
+            elif "password" in record:
+                valid = hmac.compare_digest(str(record.get("password", "")).encode("utf-8"),
+                                            password.encode("utf-8"))
+                if valid:
+                    salt, digest = hash_password(password)
+                    record["password_salt"], record["password_hash"] = salt, digest
+                    record.pop("password", None)
+                    try:
+                        save_users(users)
+                    except OSError as exc:
+                        messagebox.showwarning("Account migration", f"Signed in, but could not update the saved password hash: {exc}", parent=panel)
+        if valid and user_key:
+            LOGIN_ATTEMPTS.pop(lock_key, None)
+            finish_sign_in(user_key)
+        else:
+            failed = LOGIN_ATTEMPTS.get(lock_key, {}).get("failures", 0) + 1
+            if failed >= LOGIN_FAILURE_LIMIT:
+                LOGIN_ATTEMPTS[lock_key] = {"failures": 0,
+                                            "locked_until": time.monotonic() + LOGIN_LOCKOUT_SECONDS}
+                message = f"Too many failed attempts. Try again in {LOGIN_LOCKOUT_SECONDS} seconds."
+            else:
+                LOGIN_ATTEMPTS[lock_key] = {"failures": failed, "locked_until": 0}
+                message = "Invalid username or password."
+            messagebox.showwarning("Sign-in failed", message, parent=panel)
+        return "break" if event else None
+
+    def register(event=None):
+        username, password = username_entry.get().strip(), password_entry.get()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
+            messagebox.showwarning("Create account", "Use a 3–32 character username with letters, numbers, dots, dashes, or underscores.", parent=panel)
+            return "break" if event else None
+        if len(password) < 12 or len(password) > 128:
+            messagebox.showwarning("Create account", "Use a password with 12–128 characters.", parent=panel)
+            return "break" if event else None
+        confirmation = simpledialog.askstring(
+            "Create account", "Confirm the new password:", show="*", parent=panel)
+        if confirmation is None:
+            return "break" if event else None
+        if not hmac.compare_digest(password.encode("utf-8"), confirmation.encode("utf-8")):
+            messagebox.showwarning("Create account", "The passwords do not match.", parent=panel)
+            return "break" if event else None
+        try:
+            users = load_users()
+            if users:
+                messagebox.showinfo("Create account", "Sign in first, then use Security Center → Add user to create another app account.", parent=panel)
+                return "break" if event else None
+            if any(isinstance(saved, str) and saved.casefold() == username.casefold()
+                   for saved in users):
+                messagebox.showwarning("Create account", "That username already exists.", parent=panel)
+                return "break" if event else None
+            salt, digest = hash_password(password)
+            users[username] = {"password_salt": salt, "password_hash": digest,
+                               "balance": 1000, "cards": [], "orders": [], "wishlist": []}
+            save_users(users)
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showerror("Create account", f"Could not save the account: {exc}", parent=panel)
+            return "break" if event else None
+        messagebox.showinfo("Account created", "Your app account was created. The desktop is now unlocked.", parent=panel)
+        finish_sign_in(username)
+        return "break" if event else None
+
+    button_row = tk.Frame(card, bg=UI["surface"])
+    button_row.pack(fill="x", pady=(8, 0))
+    ttk.Button(button_row, text="Sign in", style="Accent.TButton",
+               command=authenticate).pack(side="left", expand=True, fill="x",
+                                           padx=(0, 5) if not users_present else 0)
+    if not users_present:
+        ttk.Button(button_row, text="Create first account", command=register).pack(
+            side="left", expand=True, fill="x", padx=(5, 0))
+    else:
+        tk.Label(card, text="To add another account, sign in and use Security Center → Add user.",
+                 bg=UI["surface"], fg=UI["muted"]).pack(pady=(10, 0))
+    username_entry.bind("<FocusIn>", lambda _event: username_entry.delete(0, tk.END)
+                        if username_entry.get() == "Username" else None)
+    password_entry.bind("<Return>", authenticate)
+    username_entry.focus_set()
+
+
+def lock_desktop():
+    """Close open app windows and return to the app-local sign-in screen."""
+    global current_user, desktop_authenticated, desktop_user
+    if not desktop_authenticated:
+        return
+    if not messagebox.askyesno("Lock desktop", "Close open app windows and lock this desktop?", parent=root):
+        return
+    for child in root.winfo_children():
+        if isinstance(child, tk.Toplevel):
+            try:
+                child.destroy()
+            except tk.TclError:
+                pass
+    current_user = None
+    desktop_user = None
+    desktop_authenticated = False
+    desktop_login_screen(startup=False)
+
+# --- Context Menu (Right Click) ---
+def show_context_menu(event=None):
+    if event is None:
+        return
+    menu = tk.Menu(root, tearoff=0)
+    menu.configure(bg=UI["surface"], fg=UI["text"], activebackground="#e7efff",
+                   activeforeground=UI["accent"], borderwidth=0, relief="flat")
+    menu.add_command(label="Refresh", command=lambda: (root.update_idletasks(), queue_wallpaper_resize()))
+    menu.add_separator()
+    menu.add_command(label="Display settings", command=open_settings)
+    menu.add_command(label="File Explorer", command=open_file_explorer)
+    menu.add_command(label="App & File Store", command=open_app_store)
+    menu.add_separator()
+    menu.add_command(label="Run app…", command=open_run)
+    menu.add_command(label="Project Shell", command=open_cmd)
+    menu.add_command(label="Security Center", command=open_security_center)
+    menu.post(event.x_root, event.y_root)
+
+def open_settings():
+    settings_win = tk.Toplevel(root)
+    settings_win.title("Settings")
+    settings_win.geometry("860x560")
+    settings_win.minsize(720, 480)
+    settings_win.configure(bg=UI["background"])
+    setup_theme(settings_win)
+
+    heading = tk.Frame(settings_win, bg=UI["background"])
+    heading.pack(fill="x", padx=22, pady=(18, 8))
+    tk.Label(heading, text="Settings", font=("Segoe UI", 22, "bold"),
+             bg=UI["background"], fg=UI["text"]).pack(anchor="w")
+    tk.Label(heading, text="Personalize this desktop and manage your local account.",
+             font=("Segoe UI", 9), bg=UI["background"], fg=UI["muted"]).pack(
+                 anchor="w", pady=(2, 0))
+
+    notebook = ttk.Notebook(settings_win)
+    notebook.pack(fill="both", expand=True, padx=18, pady=(8, 18))
+
+    # --- Personalization Tab ---
+    personalize_tab = tk.Frame(notebook, bg="white")
+    notebook.add(personalize_tab, text="Personalization")
+
+    def change_wallpaper():
+        global wallpaper_source
+        file_path = filedialog.askopenfilename(
+            title="Choose Wallpaper",
+            filetypes=[("Image files", "*.png;*.jpg;*.jpeg;*.bmp")]
+        )
+        if file_path:
+            try:
+                wallpaper_source = Image.open(file_path).convert("RGB")
+                atomic_write_json(os.path.join(APP_DATA_DIRECTORY, "wallpaper_config.json"),
+                                  {"wallpaper": file_path}, indent=2)
+                queue_wallpaper_resize()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Wallpaper", f"Could not load this image: {exc}", parent=settings_win)
+
+    tk.Label(personalize_tab, text="Choose a picture for the desktop background.",
+             bg="white", fg=UI["muted"]).pack(anchor="w", padx=24, pady=(24, 8))
+    ttk.Button(personalize_tab, text="Change wallpaper", command=change_wallpaper).pack(
+        anchor="w", padx=24, pady=8)
+
+    # --- Theme Tab ---
+    theme_tab = tk.Frame(notebook, bg="white")
+    notebook.add(theme_tab, text="Theme")
+
+    def change_theme_color():
+        color = colorchooser.askcolor()[1]
+        if color:
+            UI["navy"] = color
+            taskbar_button_style.update(bg=color, activebackground=color)
+            taskbar.configure(bg=color)
+            pending = list(taskbar.winfo_children())
+            while pending:
+                widget = pending.pop()
+                pending.extend(widget.winfo_children())
+                try:
+                    widget.configure(bg=color, activebackground=color)
+                except tk.TclError:
+                    try:
+                        widget.configure(bg=color)
+                    except tk.TclError:
+                        pass
+
+    tk.Label(theme_tab, text="Choose the color used by the taskbar.",
+             bg="white", fg=UI["muted"]).pack(anchor="w", padx=24, pady=(24, 8))
+    ttk.Button(theme_tab, text="Change taskbar color", command=change_theme_color).pack(
+        anchor="w", padx=24, pady=8)
+
+    # --- System Tab ---
+    system_tab = tk.Frame(notebook, bg="white")
+    notebook.add(system_tab, text="System")
+
+    tk.Label(system_tab, text="About this desktop", font=("Segoe UI", 15, "bold"),
+             bg="white", fg=UI["text"]).pack(anchor="w", padx=24, pady=(24, 12))
+    tk.Label(system_tab, text="Tkinter OS v2.0 · Windows-style desktop simulation",
+             bg="white", fg=UI["text"]).pack(anchor="w", padx=24, pady=5)
+    tk.Label(system_tab, text=f"Python version: {os.sys.version.split()[0]}",
+             bg="white", fg=UI["muted"]).pack(anchor="w", padx=24, pady=5)
+    tk.Label(system_tab, text="Power actions in this app only affect the simulated desktop.",
+             bg="white", fg=UI["muted"]).pack(anchor="w", padx=24, pady=5)
+    ttk.Button(system_tab, text="Power options", command=shutdown_mgr).pack(
+        anchor="w", padx=24, pady=14)
+
+    # --- Account Tab ---
+    account_tab = tk.Frame(notebook, bg="white")
+    notebook.add(account_tab, text="Account")
+    signed_in_name = desktop_user or "Guest / Recovery session"
+    tk.Label(account_tab, text=f"Current session: {signed_in_name}",
+             font=("Segoe UI", 12, "bold"), bg="white", fg=UI["text"]).pack(
+                 anchor="w", padx=24, pady=(24, 8))
+    tk.Label(account_tab,
+             text="Account passwords are stored as salted hashes in the local SQLite account database.",
+             wraplength=580, justify="left", bg="white", fg=UI["muted"]).pack(
+                 anchor="w", padx=24, pady=6)
+    password_button = ttk.Button(account_tab, text="Change password",
+                                 command=change_current_password)
+    password_button.pack(anchor="w", padx=24, pady=14)
+    if not desktop_user:
+        password_button.state(["disabled"])
+
+#Pyinfo32 function
+def open_pyinfo32():
+    info_win = tk.Toplevel(root)
+    info_win.title("Python System Information (pyinfo32)")
+    info_win.geometry("800x600")
+    info_win.configure(bg="black")
+
+    text = tk.Text(info_win, bg="black", fg="lime", font=("Consolas", 12))
+    text.pack(fill="both", expand=True)
+
+    system_info = f"""
+------------------- SYSTEM SPECS -----------------------
+Operating System : {platform.platform()}
+Processor        : {platform.processor() or 'Unknown'}
+Architecture     : {platform.machine()}
+CPU threads      : {os.cpu_count() or 'Unknown'}
+Python           : {sys.version.split()[0]}
+--------------------------------------------------------
+"""
+
+    # Display info
+    text.insert(tk.END, system_info)
+    text.insert(tk.END, "\n--- End of pyinfo32 report ---")
+
+#Snake game
+def open_snake():
+    try:
+        import pygame
+    except (ImportError, OSError):
+        messagebox.showerror("Snake Game", "Install pygame to play Snake (pip install pygame).", parent=root)
+        return
+    pygame.init()
+    WIDTH, HEIGHT = 500, 500
+    screen = pygame.display.set_mode((WIDTH, HEIGHT))
+    pygame.display.set_caption("Snake Game (pygame)")
+
+    clock = pygame.time.Clock()
+    snake = [(100, 100), (90, 100), (80, 100)]
+    snake_dir = "RIGHT"
+    food = (200, 200)
+    score = 0
+    running = True
+
+    while running:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_UP and snake_dir != "DOWN":
+                    snake_dir = "UP"
+                elif event.key == pygame.K_DOWN and snake_dir != "UP":
+                    snake_dir = "DOWN"
+                elif event.key == pygame.K_LEFT and snake_dir != "RIGHT":
+                    snake_dir = "LEFT"
+                elif event.key == pygame.K_RIGHT and snake_dir != "LEFT":
+                    snake_dir = "RIGHT"
+
+        head_x, head_y = snake[0]
+        if snake_dir == "RIGHT":
+            new_head = (head_x + 10, head_y)
+        elif snake_dir == "LEFT":
+            new_head = (head_x - 10, head_y)
+        elif snake_dir == "UP":
+            new_head = (head_x, head_y - 10)
+        elif snake_dir == "DOWN":
+            new_head = (head_x, head_y + 10)
+
+        snake.insert(0, new_head)
+
+        if new_head == food:
+            score += 1
+            food = (10 * random.randint(0, WIDTH//10 - 1),
+                    10 * random.randint(0, HEIGHT//10 - 1))
+        else:
+            snake.pop()
+
+        if (new_head[0] < 0 or new_head[0] >= WIDTH or
+            new_head[1] < 0 or new_head[1] >= HEIGHT or
+            new_head in snake[1:]):
+            running = False
+
+        screen.fill((0, 0, 0))
+        for (x, y) in snake:
+            pygame.draw.rect(screen, (0, 255, 0), (x, y, 10, 10))
+        pygame.draw.rect(screen, (255, 0, 0), (food[0], food[1], 10, 10))
+
+        font = pygame.font.SysFont("Consolas", 20)
+        score_text = font.render(f"Score: {score}", True, (255, 255, 255))
+        screen.blit(score_text, (10, 10))
+
+        pygame.display.flip()
+        clock.tick(15)
+
+    pygame.quit()
+#Browser
+def open_browser():
+    browser_win = tk.Toplevel(root)
+    browser_win.title("Web Browser")
+    browser_win.geometry("800x600")
+    browser_win.configure(bg=UI["background"])
+
+    tk.Label(browser_win, text="Web Browser", font=("Segoe UI", 18, "bold"),
+             bg=UI["background"], fg=UI["text"]).pack(pady=(18, 4))
+    tk.Label(browser_win, text="Web pages open in your default Windows browser.",
+             bg=UI["background"], fg=UI["muted"]).pack(pady=(0, 10))
+    tk.Label(browser_win, text="Enter a web address:",
+             bg=UI["background"], fg=UI["text"]).pack(pady=5)
+
+    url_entry = tk.Entry(browser_win, width=60)
+    url_entry.pack(pady=5)
+
+    def go():
+        url = url_entry.get().strip()
+
+        if not url:
+            return
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            webbrowser.open(url)
+        else:
+            messagebox.showerror("Invalid address", "Enter a valid web address.", parent=browser_win)
+
+    tk.Button(browser_win, text="Go", command=go).pack(pady=10)
+
+    # Quick links
+    frame = tk.Frame(browser_win)
+    frame.pack(pady=20)
+    google_icon = ImageTk.PhotoImage(load_image(
+        bundled_asset("google_logo.png"), (42, 42), "#ffffff"))
+
+    tk.Button(
+        frame,
+        text="Google", image=google_icon, compound="top",
+        command=lambda: webbrowser.open("https://google.com")
+    ).pack(side="left", padx=5)
+    frame.google_icon = google_icon
+
+    tk.Button(
+        frame,
+        text="YouTube",
+        command=lambda: webbrowser.open("https://youtube.com")
+    ).pack(side="left", padx=5)
+
+    tk.Button(
+        frame,
+        text="Wikipedia",
+        command=lambda: webbrowser.open("https://wikipedia.org")
+    ).pack(side="left", padx=5)
+
+def close_app_windows():
+    """Close open Tkinter app windows without affecting Windows itself."""
+    for child in root.winfo_children():
+        if isinstance(child, tk.Toplevel):
+            try:
+                child.destroy()
+            except tk.TclError:
+                pass
+
+
+def end_desktop_session():
+    """Sign out of the app-local desktop and return to its account gate."""
+    global current_user, desktop_authenticated, desktop_user
+    if not desktop_authenticated:
+        return
+    close_app_windows()
+    current_user = None
+    desktop_user = None
+    desktop_authenticated = False
+    desktop_login_screen(startup=False)
+
+
+def restart_desktop_simulation():
+    """Simulate restarting this desktop, then require a fresh app sign-in."""
+    if not desktop_authenticated:
+        return
+    close_app_windows()
+    restart_screen = tk.Frame(root, bg="#101827")
+    restart_screen.place(relwidth=1, relheight=1)
+    restart_screen.lift()
+    tk.Label(restart_screen, text="Restarting Tkinter OS…",
+             font=("Segoe UI", 22, "bold"), bg="#101827", fg="white").place(
+                 relx=0.5, rely=0.48, anchor="center")
+
+    def finish_restart():
+        try:
+            restart_screen.destroy()
+        except tk.TclError:
+            pass
+        end_desktop_session()
+
+    root.after(1400, finish_restart)
+
+
+def sht_exe(combo, power_window):
+    """Apply the selected simulated power action."""
+    selected_option = combo.get().strip()
+    if selected_option not in {"Shutdown", "Restart", "Log Out", "Switch User"}:
+        messagebox.showwarning("Power Options", "Choose an action first.", parent=power_window)
+        return
+    power_window.destroy()
+    if selected_option == "Shutdown":
+        shutdown()
+    elif selected_option == "Restart":
+        restart_desktop_simulation()
+    else:
+        # Both actions return to sign-in, where a different local app user can sign in.
+        end_desktop_session()
+
+
+def shutdown_mgr(event=None):
+    """Open safe power controls for this Tkinter simulation only."""
+    if not desktop_authenticated:
+        return "break" if event else None
+    power_window = tk.Toplevel(root)
+    power_window.title("Power Options")
+    power_window.geometry("400x220")
+    power_window.resizable(False, False)
+    power_window.transient(root)
+    power_window.configure(bg=UI["background"])
+    tk.Label(power_window, text="Power Options", font=("Segoe UI", 16, "bold"),
+             bg=UI["background"], fg=UI["text"]).pack(pady=(18, 4))
+    tk.Label(power_window, text="These actions affect this app only; Windows will not shut down or restart.",
+             wraplength=350, justify="center", bg=UI["background"],
+             fg=UI["muted"]).pack(padx=16, pady=(0, 10))
+    options = ("Shutdown", "Restart", "Log Out", "Switch User")
+    choice = ttk.Combobox(power_window, values=options, state="readonly", width=26)
+    choice.pack(pady=6)
+    choice.current(0)
+    buttons = tk.Frame(power_window, bg=UI["background"])
+    buttons.pack(pady=12)
+    ttk.Button(buttons, text="OK", style="Accent.TButton",
+               command=lambda: sht_exe(choice, power_window)).pack(side="left", padx=5)
+    ttk.Button(buttons, text="Cancel", command=power_window.destroy).pack(side="left", padx=5)
+    choice.bind("<Return>", lambda _event: (sht_exe(choice, power_window), "break")[1])
+    power_window.protocol("WM_DELETE_WINDOW", power_window.destroy)
+    choice.focus_set()
+    return "break" if event else None
+
+
+
+#Main Window
+root = tk.Tk()
+root.state('zoomed')
+root.overrideredirect(True)
+setup_theme(root)
+
+# Load wallpaper from config if available
+default_path = bundled_asset("wallpaper.png")
+try:
+    with open(os.path.join(APP_DATA_DIRECTORY, "wallpaper_config.json"), "r", encoding="utf-8") as f:
+        data = json.load(f)
+        path = data.get("wallpaper", default_path) if isinstance(data, dict) else default_path
+except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    path = default_path
+
+wallpaper_source = load_image(path, (1900, 1000), "#202b3a")
+photo = ImageTk.PhotoImage(wallpaper_source)
+
+canvas = tk.Canvas(root, width=1900, height=1000, bg="#202b3a", highlightthickness=0)
+canvas.pack(fill="both", expand=True)
+wallpaper_item = canvas.create_image(0, 0, image=photo, anchor="nw", tags="wallpaper")
+canvas.tag_lower("wallpaper")
+canvas.image = photo
+
+wallpaper_resize_job = {"id": None}
+def resize_wallpaper(event=None):
+    width, height = max(canvas.winfo_width(), 1), max(canvas.winfo_height(), 1)
+    scale = max(width / wallpaper_source.width, height / wallpaper_source.height)
+    size = (int(wallpaper_source.width * scale), int(wallpaper_source.height * scale))
+    resized = wallpaper_source.resize(size, Image.Resampling.LANCZOS)
+    left, top = (size[0] - width) // 2, (size[1] - height) // 2
+    image = ImageTk.PhotoImage(resized.crop((left, top, left + width, top + height)))
+    canvas.itemconfigure(wallpaper_item, image=image)
+    canvas.image = image
+
+def queue_wallpaper_resize(event=None):
+    if wallpaper_resize_job["id"]:
+        root.after_cancel(wallpaper_resize_job["id"])
+    wallpaper_resize_job["id"] = root.after(100, resize_wallpaper)
+
+canvas.bind("<Configure>", queue_wallpaper_resize)
+canvas.create_text(34, 30, anchor="nw", text="YOUR DESKTOP", fill="#ffffff",
+                   font=("Segoe UI", 9, "bold"), tags="desktop-label")
+
+# Windows-style taskbar
+taskbar = tk.Frame(root, bg=UI["navy"], height=56)
+taskbar.pack(side="bottom", fill="x")
+taskbar.pack_propagate(False)
+
+# --- User-provided Desktop PNGs ---
+calculator_image = ImageTk.PhotoImage(load_image(
+    bundled_asset("calculator_icon.png"), (60, 60), "#3b82f6"))
+paint_image = ImageTk.PhotoImage(load_image(
+    bundled_asset("color_palette.png"), (60, 60), "#e879f9"))
+calculator_menu_image = ImageTk.PhotoImage(load_image(
+    bundled_asset("calculator_icon.png"), (36, 36), "#3b82f6"))
+paint_menu_image = ImageTk.PhotoImage(load_image(
+    bundled_asset("color_palette.png"), (36, 36), "#e879f9"))
+icon_window = canvas.create_image(100, 90, image=calculator_image,
+                                  tags=("desktop-icon", "calculator-icon"))
+calc_label = canvas.create_text(100, 132, text="Calculator", anchor="n",
+                                fill="white", font=("Segoe UI", 9),
+                                tags=("desktop-icon", "calculator-icon"))
+paint_icon_window = canvas.create_image(200, 90, image=paint_image,
+                                        tags=("desktop-icon", "paint-icon"))
+paint_label = canvas.create_text(200, 132, text="Paint", anchor="n",
+                                 fill="white", font=("Segoe UI", 9),
+                                 tags=("desktop-icon", "paint-icon"))
+explorer_icon = canvas.create_text(300, 90, text="📁", font=("Segoe UI Emoji", 42),
+                                   tags=("desktop-icon", "explorer-icon"))
+explorer_label = canvas.create_text(300, 132, text="File Explorer", anchor="n",
+                                    fill="white", font=("Segoe UI", 9),
+                                    tags=("desktop-icon", "explorer-icon"))
+settings_icon = ImageTk.PhotoImage(load_image(
+    bundled_asset("gear.png"), (60, 60), "#facc15"))
+
+
+
+# --- Smooth Dragging Logic ---
+drag_data = {"item": None, "offset_x": 0, "offset_y": 0,
+             "last_x": 0, "last_y": 0, "label": None}
+
+def start_drag(event, item, label_item=None):
+    drag_data["item"] = item
+    coords = canvas.coords(item)
+    pointer_x = canvas.canvasx(event.x_root - canvas.winfo_rootx())
+    pointer_y = canvas.canvasy(event.y_root - canvas.winfo_rooty())
+    drag_data["offset_x"] = coords[0] - pointer_x
+    drag_data["offset_y"] = coords[1] - pointer_y
+    drag_data["last_x"], drag_data["last_y"] = pointer_x, pointer_y
+    drag_data["label"] = label_item
+
+def do_drag(event):
+    if drag_data["item"]:
+        pointer_x = canvas.canvasx(event.x_root - canvas.winfo_rootx())
+        pointer_y = canvas.canvasy(event.y_root - canvas.winfo_rooty())
+        delta_x = pointer_x - drag_data["last_x"]
+        delta_y = pointer_y - drag_data["last_y"]
+        canvas.move(drag_data["item"], delta_x, delta_y)
+        if drag_data["label"] is not None:
+            canvas.move(drag_data["label"], delta_x, delta_y)
+        drag_data["last_x"], drag_data["last_y"] = pointer_x, pointer_y
+
+def stop_drag(event):
+    drag_data["item"] = None
+
+# Centered Start, Search, and pinned apps.
+taskbar_center = tk.Frame(taskbar, bg=UI["navy"])
+taskbar_center.place(relx=0.5, rely=0.5, anchor="center")
+taskbar_button_style = {
+    "borderwidth": 0, "highlightthickness": 0, "bg": UI["navy"],
+    "activebackground": "#343434", "fg": "#f3f4f6", "activeforeground": "white",
+    "cursor": "hand2", "relief": "flat",
+}
+start_btn = tk.Button(taskbar_center, text="⊞", font=("Segoe UI Symbol", 25),
+                      command=open_start_menu, **taskbar_button_style)
+start_btn.pack(side="left", padx=(8, 4), pady=4)
+search_btn = tk.Button(taskbar_center, text="⌕  Search", font=("Segoe UI", 10),
+                       command=lambda: open_start_menu(search_first=True),
+                       padx=12, pady=8, **taskbar_button_style)
+search_btn.pack(side="left", padx=(2, 8), pady=5)
+
+for icon_image, action in ((calculator_menu_image, open_calculator),
+                           (paint_menu_image, open_paint)):
+    tk.Button(taskbar_center, image=icon_image, width=36, height=36,
+              command=action, **taskbar_button_style).pack(side="left", padx=4, pady=7)
+
+# System tray panels are local to this simulation and never change Windows settings.
+system_tray = tk.Frame(taskbar, bg=UI["navy"])
+system_tray.pack(side="right", padx=(4, 10), fill="y")
+for label, panel_kind in (("ENG", "quick"), ("◖", "quick"), ("▰", "quick"), ("◉", "notifications")):
+    tk.Button(system_tray, text=label, font=("Segoe UI", 9),
+              command=lambda kind=panel_kind: toggle_system_panel(kind),
+              padx=5, **taskbar_button_style).pack(side="left", fill="y")
+
+clock_label = tk.Button(system_tray, text="", font=("Segoe UI", 9),
+                        command=lambda: toggle_system_panel("calendar"),
+                        justify="right", padx=8, **taskbar_button_style)
+clock_label.pack(side="left", padx=(2, 3), fill="y")
+
+def update_clock():
+    clock_label.config(text=datetime.datetime.now().strftime("%I:%M %p\n%a, %b %d"))
+    root.after(30_000, update_clock)
+
+update_clock()
+
+# --- Run Dialog ---
+def open_run(event=None):   # works with both button and shortcut
+    run_win = tk.Toplevel(root)
+    run_win.title("Run")
+    run_win.geometry("400x120")
+    run_win.configure(bg=UI["background"])
+
+    tk.Label(run_win, text="Enter an app name (for example: notepad, calculator, browser, ai, or security):",
+             bg=UI["background"]).pack(pady=5)
+
+    entry = tk.Entry(run_win, width=40)
+    entry.pack(pady=5)
+
+    def run_command(event=None):
+      cmd = entry.get().strip().lower()
+      if cmd == "notepad":
+          open_notepad()
+      elif cmd in ("calculator", "calc"):
+          open_calculator()
+      elif cmd in ("taskmgr", "task manager"):
+           open_task_manager()
+      elif cmd == "cmd":
+          open_cmd()
+      elif cmd in ("explorer", "files", "file explorer"):
+          open_file_explorer()
+      elif cmd == "paint":
+          open_paint()
+      elif cmd == "pyinfo32":
+          open_pyinfo32()
+      elif cmd =="snake":
+          open_snake()
+      elif cmd =="dvmgr":
+          open_device_manager()
+      elif cmd in ("browser", "bwr"):
+          open_browser()
+      elif cmd in ("ai", "local ai", "assistant"):
+          open_local_ai()
+      elif cmd in ("security", "security center"):
+          open_security_center()
+      elif cmd in ("power", "shutdown manager", "power options"):
+          shutdown_mgr()
+      else:
+          tk.Label(run_win, text=f"'{cmd}' not recognized", fg="#dc2626", bg=UI["background"]).pack()
+      return "break" if event else None
+
+    # Bind Enter key to the entry widget
+    entry.bind("<Return>", run_command)
+
+    button_frame = tk.Frame(run_win, bg=UI["background"])
+    button_frame.pack(pady=5)
+
+    tk.Button(button_frame, text="OK", command=run_command).pack(side="left", padx=5)
+    tk.Button(button_frame, text="Cancel", command=run_win.destroy).pack(side="left", padx=5)
+    return "break" if event else None
+
+# Bind global shortcuts, but do not allow them to open app windows at the lock screen.
+def desktop_shortcut(action):
+    def invoke(_event=None):
+        if desktop_authenticated:
+            action()
+        return "break"
+    return invoke
+
+root.bind("<Control-r>", desktop_shortcut(open_run))
+root.bind("<Control-e>", desktop_shortcut(open_file_explorer))
+root.bind("<Control-Shift-Z>", desktop_shortcut(open_cmd))
+root.bind("<Control-Shift-Escape>", desktop_shortcut(open_task_manager))
+root.bind("<Control-Escape>", desktop_shortcut(open_start_menu))
+root.bind("<Control-Alt-a>", desktop_shortcut(open_local_ai))
+root.bind("<Control-Shift-m>", desktop_shortcut(open_task_manager))
+root.bind("<Control-q>", desktop_shortcut(shutdown_mgr))
+
+
+# Bind Alt+Q globally
+root.bind("<Alt-q>", shutdown)
+# Right-click desktop context menu.
+canvas.bind("<Button-3>", show_context_menu)
+
+for tag, item, label_item, action in (
+        ("calculator-icon", icon_window, calc_label, open_calculator),
+        ("paint-icon", paint_icon_window, paint_label, open_paint),
+        ("explorer-icon", explorer_icon, explorer_label, open_file_explorer)):
+    canvas.tag_bind(tag, "<ButtonPress-1>",
+                    lambda event, icon=item, label=label_item: start_drag(event, icon, label))
+    canvas.tag_bind(tag, "<B1-Motion>", do_drag)
+    canvas.tag_bind(tag, "<ButtonRelease-1>", stop_drag)
+    canvas.tag_bind(tag, "<Double-Button-1>",
+                    lambda _event, launch=action: launch())
+
+# Project boot setup. This is a simulated firmware-style screen for this app;
+# it does not change Windows or the computer's real BIOS/UEFI settings.
+BOOT_SETTINGS_SCHEMA = 2
+BOOT_SETTINGS_PATH = os.path.join(
+    APP_DATA_DIRECTORY, "tkinter_os_boot.json")
+
+# Extension point: add a startup label and callback here to make it selectable.
+BOOT_STARTUP_TARGETS = {
+    "Desktop": None,
+    "Local AI Assistant": open_local_ai,
+    "Task Manager": open_task_manager,
+}
+BOOT_THEMES = {
+    "Midnight Blue": {"background": "#0b1020", "card": "#111a2e",
+                      "track": "#26334d", "accent": "#60a5fa",
+                      "text": "#e7efff", "muted": "#aab7cf"},
+    "Violet": {"background": "#160f24", "card": "#241936",
+               "track": "#3b2b53", "accent": "#b48cff",
+               "text": "#f3eaff", "muted": "#c8b5dd"},
+    "Forest": {"background": "#091c18", "card": "#122b25",
+               "track": "#29483d", "accent": "#67d6a0",
+               "text": "#e5fff4", "muted": "#afd1c0"},
+}
+# Extension point: add new persisted settings here and normalize them below.
+BOOT_DEFAULTS = {
+    "schema_version": BOOT_SETTINGS_SCHEMA,
+    "startup_app": "Desktop",
+    "boot_duration": 3,
+    "show_animation": True,
+    "theme": "Midnight Blue",
+}
+
+def normalize_boot_settings(raw_settings):
+    """Validate current settings and migrate the earlier startup_app-only file."""
+    settings = dict(BOOT_DEFAULTS)
+    if not isinstance(raw_settings, dict):
+        raise ValueError("Boot settings must be a JSON object.")
+    version = raw_settings.get("schema_version", 1)
+    if not isinstance(version, int) or isinstance(version, bool) or version > BOOT_SETTINGS_SCHEMA:
+        raise ValueError("This boot settings file was made by a newer project version.")
+    target = raw_settings.get("startup_app", settings["startup_app"])
+    if target in BOOT_STARTUP_TARGETS:
+        settings["startup_app"] = target
+    duration = raw_settings.get("boot_duration", settings["boot_duration"])
+    try:
+        if isinstance(duration, bool):
+            raise ValueError
+        settings["boot_duration"] = max(2, min(10, int(duration)))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    animation = raw_settings.get("show_animation", settings["show_animation"])
+    if isinstance(animation, bool):
+        settings["show_animation"] = animation
+    theme = raw_settings.get("theme", settings["theme"])
+    if theme in BOOT_THEMES:
+        settings["theme"] = theme
+    return settings
+
+def load_boot_settings():
+    try:
+        with open(BOOT_SETTINGS_PATH, "r", encoding="utf-8") as settings_file:
+            return normalize_boot_settings(json.load(settings_file))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
+        return dict(BOOT_DEFAULTS)
+
+def save_boot_settings(settings):
+    """Save atomically so an interrupted write does not corrupt the config."""
+    normalized = normalize_boot_settings(settings)
+    atomic_write_json(BOOT_SETTINGS_PATH, normalized, indent=2)
+    return normalized
+
+boot_settings = load_boot_settings()
+BOOT_TICK_MS = 50
+boot_state = {
+    "progress": 0,
+    "steps": max(1, round(boot_settings["boot_duration"] * 1000 / BOOT_TICK_MS)),
+    "booting": True,
+    "setup_open": False,
+    "advance_id": None,
+    "finish_id": None,
+}
+boot_theme = BOOT_THEMES[boot_settings["theme"]]
+
+boot_screen = tk.Frame(root, bg=boot_theme["background"])
+boot_screen.place(relwidth=1, relheight=1)
+boot_screen.lift()
+boot_card = tk.Frame(boot_screen, bg=boot_theme["card"], padx=48, pady=38)
+boot_card.place(relx=0.5, rely=0.5, anchor="center")
+boot_title = tk.Label(boot_card, text="Tkinter OS", font=("Segoe UI", 25, "bold"),
+                      fg=boot_theme["text"], bg=boot_theme["card"])
+boot_title.pack(pady=(8, 4))
+boot_status = tk.Label(boot_card, text="Starting your desktop...",
+                       font=("Segoe UI", 10), fg=boot_theme["muted"],
+                       bg=boot_theme["card"])
+boot_status.pack(pady=(0, 18))
+boot_progress = tk.Canvas(boot_card, width=320, height=5,
+                          bg=boot_theme["track"], highlightthickness=0)
+boot_bar = boot_progress.create_rectangle(0, 0, 0, 5,
+                                           fill=boot_theme["accent"], width=0)
+if boot_settings["show_animation"]:
+    boot_progress.pack()
+boot_setup_prompt = tk.Label(
+    boot_card, text="Press F2 to open Boot Setup",
+    font=("Segoe UI", 9, "bold"), fg=boot_theme["text"], bg=boot_theme["card"])
+boot_setup_prompt.pack(pady=(16, 0))
+
+def apply_boot_theme(theme_name):
+    colors = BOOT_THEMES.get(theme_name, BOOT_THEMES["Midnight Blue"])
+    boot_screen.configure(bg=colors["background"])
+    boot_card.configure(bg=colors["card"])
+    boot_title.configure(bg=colors["card"], fg=colors["text"])
+    boot_status.configure(bg=colors["card"], fg=colors["muted"])
+    boot_setup_prompt.configure(bg=colors["card"], fg=colors["text"])
+    boot_progress.configure(bg=colors["track"])
+    boot_progress.itemconfigure(boot_bar, fill=colors["accent"])
+
+def finish_boot():
+    boot_state["finish_id"] = None
+    if not boot_state["booting"] or boot_state["setup_open"]:
+        return
+    boot_state["booting"] = False
+    if boot_screen.winfo_exists():
+        boot_screen.destroy()
+    startup_action = BOOT_STARTUP_TARGETS.get(boot_settings["startup_app"])
+    if startup_action is not None:
+        startup_action()
+
+def advance_boot():
+    boot_state["advance_id"] = None
+    if not boot_state["booting"] or boot_state["setup_open"]:
+        return
+    boot_state["progress"] = min(boot_state["progress"] + 320 / boot_state["steps"], 320)
+    if boot_settings["show_animation"]:
+        boot_progress.coords(boot_bar, 0, 0, boot_state["progress"], 5)
+    if boot_state["progress"] < 320:
+        boot_state["advance_id"] = root.after(BOOT_TICK_MS, advance_boot)
+    else:
+        boot_status.config(text="Ready")
+        boot_state["finish_id"] = root.after(250, finish_boot)
+
+def enter_boot_setup(event=None):
+    if not desktop_authenticated or not boot_state["booting"] or boot_state["setup_open"]:
+        return "break"
+    for key in ("advance_id", "finish_id"):
+        callback_id = boot_state[key]
+        if callback_id is not None:
+            try:
+                root.after_cancel(callback_id)
+            except tk.TclError:
+                pass
+            boot_state[key] = None
+    boot_state["setup_open"] = True
+    boot_status.config(text="Startup paused · Boot Setup is open")
+
+    setup = tk.Toplevel(root)
+    setup.state('zoomed')
+    setup.title("Tkinter OS Boot Setup")
+    setup.geometry("820x590")
+    setup.minsize(740, 540)
+    setup.configure(bg="#0b1020")
+    setup.transient(root)
+    setup.grab_set()
+    setup_colors = BOOT_THEMES[boot_settings["theme"]]
+
+    shell = tk.Frame(setup, bg=setup_colors["card"],
+                     highlightbackground="#31415f", highlightthickness=1)
+    shell.pack(fill="both", expand=True, padx=14, pady=14)
+    tk.Label(shell, text="BOOT SETUP UTILITY", font=("Segoe UI", 19, "bold"),
+             bg=setup_colors["card"], fg=setup_colors["text"]).pack(
+                 anchor="w", padx=24, pady=(18, 2))
+    tk.Label(shell, text="TKINTER OS · PROJECT SETTINGS ONLY",
+             font=("Consolas", 9, "bold"), bg=setup_colors["card"],
+             fg=setup_colors["accent"]).pack(anchor="w", padx=25, pady=(0, 12))
+
+    tabs = ttk.Notebook(shell)
+    tabs.pack(fill="both", expand=True, padx=20, pady=(0, 10))
+    # Extension point: register future setup pages here, then build their controls.
+    page_specs = ("Main", "Startup", "Boot & Display", "About")
+    setup_pages = {}
+    for page_name in page_specs:
+        page = tk.Frame(tabs, bg="#17233a")
+        tabs.add(page, text=page_name)
+        setup_pages[page_name] = page
+    system_tab = setup_pages["Main"]
+    startup_tab = setup_pages["Startup"]
+    display_tab = setup_pages["Boot & Display"]
+    about_tab = setup_pages["About"]
+
+    tk.Label(system_tab, text="System Information", font=("Segoe UI", 15, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=24, pady=(20, 12))
+    for label, value in (("Product", "Tkinter OS"),
+                         ("Setup utility", "Project-simulated firmware settings"),
+                         ("Settings format", f"Version {BOOT_SETTINGS_SCHEMA}"),
+                         ("Current boot", "Paused while setup is open")):
+        row = tk.Frame(system_tab, bg="#17233a")
+        row.pack(fill="x", padx=26, pady=6)
+        tk.Label(row, text=label, width=22, anchor="w", font=("Segoe UI", 10),
+                 bg="#17233a", fg="#9fb1cf").pack(side="left")
+        tk.Label(row, text=value, anchor="w", font=("Segoe UI", 10, "bold"),
+                 bg="#17233a", fg="#e7efff").pack(side="left")
+
+    tk.Label(startup_tab, text="Startup options", font=("Segoe UI", 15, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=24, pady=(20, 6))
+    tk.Label(startup_tab,
+             text="Choose which project window opens after the desktop finishes booting.",
+             wraplength=650, justify="left", font=("Segoe UI", 10),
+             bg="#17233a", fg="#b9c7df").pack(anchor="w", padx=26, pady=(0, 12))
+    startup_app_var = tk.StringVar(value=boot_settings["startup_app"])
+    tk.Label(startup_tab, text="Open after boot:", font=("Segoe UI", 10, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=26, pady=(4, 5))
+    startup_box = ttk.Combobox(
+        startup_tab, textvariable=startup_app_var,
+        values=tuple(BOOT_STARTUP_TARGETS), state="readonly", width=34)
+    startup_box.pack(anchor="w", padx=26, ipady=4)
+    startup_help = tk.StringVar()
+    help_text = {
+        "Desktop": "Start the normal Tkinter OS desktop.",
+        "Local AI Assistant": "Start the desktop, then open the local Ollama assistant.",
+        "Task Manager": "Start the desktop, then open its simulated Task Manager.",
+    }
+    tk.Label(startup_tab, textvariable=startup_help, wraplength=650,
+             justify="left", font=("Segoe UI", 9), bg="#17233a",
+             fg="#9fb1cf").pack(anchor="w", padx=26, pady=(10, 0))
+    startup_app_var.trace_add("write", lambda *_: startup_help.set(
+        help_text.get(startup_app_var.get(), help_text["Desktop"])))
+    startup_help.set(help_text["Desktop"])
+
+    tk.Label(display_tab, text="Boot and display", font=("Segoe UI", 15, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=24, pady=(20, 10))
+    boot_duration_var = tk.StringVar(value=str(boot_settings["boot_duration"]))
+    tk.Label(display_tab, text="Boot screen duration (2–10 seconds)",
+             font=("Segoe UI", 10, "bold"), bg="#17233a", fg="#e7efff").pack(
+                 anchor="w", padx=26, pady=(4, 5))
+    tk.Spinbox(display_tab, from_=2, to=10, increment=1, wrap=True,
+               textvariable=boot_duration_var, width=7, font=("Segoe UI", 10)).pack(
+                   anchor="w", padx=26, ipady=3)
+    show_animation_var = tk.BooleanVar(value=boot_settings["show_animation"])
+    tk.Checkbutton(display_tab, text="Show animated boot progress bar",
+                   variable=show_animation_var, bg="#17233a", fg="#e7efff",
+                   activebackground="#17233a", activeforeground="#e7efff",
+                   selectcolor="#26334d", font=("Segoe UI", 10)).pack(
+                       anchor="w", padx=22, pady=(14, 8))
+    tk.Label(display_tab, text="Boot screen theme", font=("Segoe UI", 10, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=26, pady=(7, 5))
+    theme_var = tk.StringVar(value=boot_settings["theme"])
+    ttk.Combobox(display_tab, textvariable=theme_var, values=tuple(BOOT_THEMES),
+                 state="readonly", width=24).pack(anchor="w", padx=26, ipady=3)
+    tk.Label(display_tab,
+             text="Theme changes apply to the remaining boot screen. Animation and duration choices apply next launch; the startup app choice applies when this boot continues.",
+             wraplength=650, justify="left", font=("Segoe UI", 9),
+             bg="#17233a", fg="#9fb1cf").pack(anchor="w", padx=26, pady=(12, 0))
+
+    tk.Label(about_tab, text="Personalize and extend", font=("Segoe UI", 15, "bold"),
+             bg="#17233a", fg="#e7efff").pack(anchor="w", padx=24, pady=(20, 10))
+    about_text = (
+        "Settings are stored for this Windows account in its local TkinterOS app-data folder. "
+        "The file uses a versioned format and is saved safely. You can import or export "
+        "a settings file from the Startup tab.\n\n"
+        "To add a startup destination, add its display name and callback to "
+        "BOOT_STARTUP_TARGETS. To add a setting, update BOOT_DEFAULTS and "
+        "normalize_boot_settings, then add its control to Boot & Display. "
+        "Add future setup screens to page_specs and setup_pages.\n\n"
+        "This utility changes only this project. It does not change Windows startup, "
+        "hardware settings, or the computer's real BIOS/UEFI."
+    )
+    tk.Label(about_tab, text=about_text, wraplength=650, justify="left",
+             font=("Segoe UI", 10), bg="#17233a", fg="#b9c7df").pack(
+                 anchor="w", padx=26, pady=6)
+
+    def collect_setup_settings():
+        return normalize_boot_settings({
+            "schema_version": BOOT_SETTINGS_SCHEMA,
+            "startup_app": startup_app_var.get(),
+            "boot_duration": boot_duration_var.get(),
+            "show_animation": show_animation_var.get(),
+            "theme": theme_var.get(),
+        })
+
+    def apply_setup_settings(settings):
+        startup_app_var.set(settings["startup_app"])
+        boot_duration_var.set(str(settings["boot_duration"]))
+        show_animation_var.set(settings["show_animation"])
+        theme_var.set(settings["theme"])
+
+    def reset_setup_settings():
+        apply_setup_settings(BOOT_DEFAULTS)
+
+    def import_setup_settings():
+        path = filedialog.askopenfilename(
+            parent=setup, title="Import Boot Setup settings",
+            filetypes=(("Tkinter OS settings", "*.json"), ("All files", "*.*")))
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as settings_file:
+                imported = normalize_boot_settings(json.load(settings_file))
+            apply_setup_settings(imported)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as exc:
+            messagebox.showerror("Import settings", str(exc), parent=setup)
+
+    def export_setup_settings():
+        path = filedialog.asksaveasfilename(
+            parent=setup, title="Export Boot Setup settings",
+            defaultextension=".json", initialfile="tkinter_os_boot_settings.json",
+            filetypes=(("Tkinter OS settings", "*.json"), ("All files", "*.*")))
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as settings_file:
+                json.dump(collect_setup_settings(), settings_file, indent=2)
+        except OSError as exc:
+            messagebox.showerror("Export settings", str(exc), parent=setup)
+
+    settings_actions = tk.Frame(startup_tab, bg="#17233a")
+    settings_actions.pack(anchor="w", padx=22, pady=(20, 0))
+    ttk.Button(settings_actions, text="Reset defaults",
+               command=reset_setup_settings).pack(side="left", padx=4)
+    ttk.Button(settings_actions, text="Import…",
+               command=import_setup_settings).pack(side="left", padx=4)
+    ttk.Button(settings_actions, text="Export…",
+               command=export_setup_settings).pack(side="left", padx=4)
+
+    footer = tk.Frame(shell, bg=setup_colors["card"])
+    footer.pack(fill="x", padx=20, pady=(0, 14))
+    tk.Label(footer, text="F10  Save & Continue     ESC  Discard & Continue",
+             font=("Consolas", 9), bg=setup_colors["card"],
+             fg=setup_colors["muted"]).pack(side="left", padx=5)
+    closing = {"value": False}
+
+    def leave_setup():
+        if closing["value"]:
+            return
+        closing["value"] = True
+        try:
+            setup.grab_release()
+        except tk.TclError:
+            pass
+        setup.destroy()
+        boot_state["setup_open"] = False
+        boot_status.config(text="Resuming startup...")
+        boot_state["advance_id"] = root.after(80, advance_boot)
+
+    def continue_boot(save_changes=False):
+        if save_changes:
+            updated = collect_setup_settings()
+            boot_settings.update(updated)
+            try:
+                save_boot_settings(boot_settings)
+            except OSError as exc:
+                messagebox.showwarning(
+                    "Boot Setup",
+                    f"Could not save settings in this Windows account's app-data folder. The choices will apply for this boot only.\n\n{exc}",
+                    parent=setup)
+            apply_boot_theme(boot_settings["theme"])
+        leave_setup()
+
+    ttk.Button(footer, text="Continue without saving",
+               command=lambda: continue_boot(False)).pack(side="right", padx=(8, 0))
+    ttk.Button(footer, text="Save & Continue", style="Accent.TButton",
+               command=lambda: continue_boot(True)).pack(side="right")
+    setup.protocol("WM_DELETE_WINDOW", lambda: continue_boot(False))
+    setup.bind("<Escape>", lambda _event: (continue_boot(False), "break")[1])
+    setup.bind("<F10>", lambda _event: (continue_boot(True), "break")[1])
+    setup.lift()
+    setup.focus_force()
+    return "break"
+
+root.bind_all("<F2>", enter_boot_setup, add="+")
+root.bind_all("<F5>", open_project_recovery_console, add="+")
+root.after_idle(root.focus_force)
+desktop_login_screen(startup=True)
+
+root.mainloop()
