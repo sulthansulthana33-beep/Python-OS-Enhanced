@@ -1,6 +1,9 @@
 # Python OS Enhanced
 
 Python OS Enhanced is a Windows desktop simulation built with Python and Tkinter. It provides a Windows-style desktop and a collection of small apps in one window. It is not a separate operating system and does not replace or boot instead of Windows.
+## Owned By
+This Python OS Enhanced is owned by Muhammed Sulthan N
+
 
 ## Requirements
 
