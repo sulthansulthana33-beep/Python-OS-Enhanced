@@ -24,3 +24,6 @@ App data, including local accounts, downloads, products, and settings, is saved 
 ## If Windows blocks launch
 
 Confirm Python is installed and includes Tcl/Tk, then try `run.bat` again. If the first launch cannot install Pillow, connect to the internet and retry. The app's virtual environment and local data live in `%LOCALAPPDATA%\TkinterOS`; the source folder can be copied to another writable location or PC.
+
+## Some features are underdevelopment
+There are some feature, options and functions are still underdevelopment and that all functions that exists in the code may not give an expected result.
