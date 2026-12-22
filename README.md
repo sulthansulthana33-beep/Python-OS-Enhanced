@@ -61,5 +61,9 @@ The app stores its account database, app files, downloads, store data, and setti
 - `requirements.txt` — Python package requirements
 - `assets/` — desktop and app images
 - `Nswift GPU Drivers/` — images used by the Nswift interface demo
+- 'game.py' - Game
+- 'install_snake.bat' 
 
-No license file is included in this repository.
+  ##License
+  MIT License
+  
