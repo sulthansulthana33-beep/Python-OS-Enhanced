@@ -69,7 +69,7 @@ GPU_FPS = {
 DEFAULT_FPS = 60  # used for a GPU that is not listed above
 
 # How each image preference changes the FPS (1.0 = no change)
-QUALITY_FPS = {"Performance": 1.4, "Balanced": 1.0, "Quality": 0.7}
+QUALITY_FPS = {"Performance": 1.7, "Balanced": 1.0, "Quality": 0.7}
 
 
 def simulated_fps(model, quality):
@@ -586,6 +586,26 @@ def installed_driver():
         return data["series"], data["model"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def installed_drivers():
+    """List installed simulated GPUs (currently one saved GPU)."""
+    driver = installed_driver()
+    return [driver] if driver is not None else []
+
+
+def remove_driver(series, model):
+    """Remove only the matching simulated GPU state; never touch real drivers."""
+    if installed_driver() != (series, model):
+        return False
+    try:
+        os.remove(STATE_FILE)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"Nswift could not remove the simulated driver: {error}")
+        return False
+    return True
 
 
 def save_driver(series, model):
