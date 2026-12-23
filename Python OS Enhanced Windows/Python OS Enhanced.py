@@ -9,10 +9,9 @@ from PIL import Image, ImageTk
 
 
 
+BOOT_STARTUP_TARGETS={}
 
 
-
-BOOT_STARTUP_TARGETS = {"Desktop": None, "Local AI Assistant": None, "Task Manager": None}
 PROJECT_DIRECTORY = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "assets")
 
@@ -4160,50 +4159,59 @@ def desktop_login_screen(startup=False):
         return "break" if event else None
 
     def register(event=None):
+        """Offer first-user creation at startup without allowing anonymous extra accounts."""
+        try:
+            existing_users = load_users()
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showerror("Create account", f"Could not read accounts: {exc}", parent=panel)
+            return "break" if event else None
+        if existing_users:
+            messagebox.showinfo("Create account",
+                "An account already exists. Sign in and use Security Center > Add user.", parent=panel)
+            return "break" if event else None
         username, password = username_entry.get().strip(), password_entry.get()
         if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
-            messagebox.showwarning("Create account", "Use a 3–32 character username with letters, numbers, dots, dashes, or underscores.", parent=panel)
+            messagebox.showwarning("Create account",
+                "Use 3-32 letters, numbers, dots, dashes or underscores for the username.", parent=panel)
             return "break" if event else None
-        if len(password) < 12 or len(password) > 128:
-            messagebox.showwarning("Create account", "Use a password with 12–128 characters.", parent=panel)
+        if not 12 <= len(password) <= 128:
+            messagebox.showwarning("Create account", "Use a password of 12-128 characters.", parent=panel)
             return "break" if event else None
-        confirmation = simpledialog.askstring(
-            "Create account", "Confirm the new password:", show="*", parent=panel)
+        confirmation = simpledialog.askstring("Create account", "Confirm password:",
+                                              show="*", parent=panel)
         if confirmation is None:
             return "break" if event else None
         if not hmac.compare_digest(password.encode("utf-8"), confirmation.encode("utf-8")):
-            messagebox.showwarning("Create account", "The passwords do not match.", parent=panel)
+            messagebox.showwarning("Create account", "Passwords do not match.", parent=panel)
             return "break" if event else None
         try:
-            users = load_users()
-            if users:
-                messagebox.showinfo("Create account", "Sign in first, then use Security Center → Add user to create another app account.", parent=panel)
-                return "break" if event else None
-            if any(isinstance(saved, str) and saved.casefold() == username.casefold()
-                   for saved in users):
-                messagebox.showwarning("Create account", "That username already exists.", parent=panel)
-                return "break" if event else None
             salt, digest = hash_password(password)
-            users[username] = {"password_salt": salt, "password_hash": digest,
-                               "balance": 1000, "cards": [], "orders": [], "wishlist": []}
-            save_users(users)
-        except (OSError, ValueError, TypeError) as exc:
-            messagebox.showerror("Create account", f"Could not save the account: {exc}", parent=panel)
+            # An atomic first-account insert avoids overwriting existing profiles.
+            connection = _open_users_database()
+            try:
+                with connection:
+                    if connection.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
+                        raise ValueError("An account already exists. Sign in to add more users.")
+                    connection.execute(
+                        "INSERT INTO accounts (username, password_salt, password_hash) VALUES (?, ?, ?)",
+                        (username, salt, digest))
+            finally:
+                connection.close()
+        except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            messagebox.showerror("Create account", f"Could not create account: {exc}", parent=panel)
             return "break" if event else None
-        messagebox.showinfo("Account created", "Your app account was created. The desktop is now unlocked.", parent=panel)
+        messagebox.showinfo("Account created", "Your account is ready.", parent=panel)
         finish_sign_in(username)
         return "break" if event else None
 
     button_row = tk.Frame(card, bg=UI["surface"])
     button_row.pack(fill="x", pady=(8, 0))
     ttk.Button(button_row, text="Sign in", style="Accent.TButton",
-               command=authenticate).pack(side="left", expand=True, fill="x",
-                                           padx=(0, 5) if not users_present else 0)
-    if not users_present:
-        ttk.Button(button_row, text="Create first account", command=register).pack(
-            side="left", expand=True, fill="x", padx=(5, 0))
-    else:
-        tk.Label(card, text="To add another account, sign in and use Security Center → Add user.",
+               command=authenticate).pack(side="left", expand=True, fill="x", padx=(0, 5))
+    ttk.Button(button_row, text="Create new user", command=register).pack(
+        side="left", expand=True, fill="x", padx=(5, 0))
+    if users_present:
+        tk.Label(card, text="Additional users require sign-in: Security Center > Add user.",
                  bg=UI["surface"], fg=UI["muted"]).pack(pady=(10, 0))
     username_entry.bind("<FocusIn>", lambda _event: username_entry.delete(0, tk.END)
                         if username_entry.get() == "Username" else None)
@@ -5007,7 +5015,11 @@ def normalize_boot_settings(raw_settings):
 def load_boot_settings():
     try:
         with open(BOOT_SETTINGS_PATH, "r", encoding="utf-8") as settings_file:
-            return normalize_boot_settings(json.load(settings_file))
+            settings = normalize_boot_settings(json.load(settings_file))
+            # Apply the Standard profile even when an older saved profile was Strict.
+            settings.update(BOOT_SECURITY_PRESETS["Standard"])
+            settings["security_profile"] = "Standard"
+            return settings
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError):
         return dict(BOOT_DEFAULTS)
 
@@ -5092,9 +5104,8 @@ def advance_boot():
         boot_state["finish_id"] = root.after(250, finish_boot)
 
 def enter_boot_setup(event=None):
-    if not desktop_authenticated or boot_state["setup_open"]:
+    if not desktop_authenticated or not boot_state["booting"] or boot_state["setup_open"]:
         return "break"
-    opening_during_boot = boot_state["booting"]
     for key in ("advance_id", "finish_id"):
         callback_id = boot_state[key]
         if callback_id is not None:
@@ -5104,8 +5115,7 @@ def enter_boot_setup(event=None):
                 pass
             boot_state[key] = None
     boot_state["setup_open"] = True
-    if opening_during_boot:
-        boot_status.config(text="Startup paused · Boot Setup is open")
+    boot_status.config(text="Startup paused · Boot Setup is open")
 
     setup = tk.Toplevel(root)
     setup.state('zoomed')
@@ -5516,9 +5526,8 @@ def enter_boot_setup(event=None):
             pass
         setup.destroy()
         boot_state["setup_open"] = False
-        if opening_during_boot:
-            boot_status.config(text="Resuming startup...")
-            boot_state["advance_id"] = root.after(80, advance_boot)
+        boot_status.config(text="Resuming startup...")
+        boot_state["advance_id"] = root.after(80, advance_boot)
 
     def continue_boot(save_changes=False):
         if save_changes:
@@ -5531,8 +5540,7 @@ def enter_boot_setup(event=None):
                     "Boot Setup",
                     f"Could not save settings in this Windows account's app-data folder. The choices will apply for this boot only.\n\n{exc}",
                     parent=setup)
-            if opening_during_boot:
-                apply_boot_theme(boot_settings["theme"])
+            apply_boot_theme(boot_settings["theme"])
         leave_setup()
 
     ttk.Button(footer, text="Continue without saving",
@@ -5546,7 +5554,6 @@ def enter_boot_setup(event=None):
     setup.focus_force()
     return "break"
 
-BOOT_STARTUP_TARGETS.update({"Local AI Assistant": open_local_ai, "Task Manager": open_task_manager})
 root.bind_all("<F2>", enter_boot_setup, add="+")
 root.bind_all("<F5>", open_project_recovery_console, add="+")
 root.after_idle(root.focus_force)
