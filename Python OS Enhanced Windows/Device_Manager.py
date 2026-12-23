@@ -1,9 +1,12 @@
+import json
+import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 import Nswift_GPU_Driver_Installer as nswift
 
 COMPONENTS = {
+    "Display adapters": [],
     "Processors": ["Nswift Core X9 9900", "Nswift Core X7 9700"],
     "Memory": ["16 GB DDR5 RAM", "16 GB DDR5 RAM"],
     "Disk drives": ["Nswift 1 TB NVMe SSD", "Nswift 2 TB HDD"],
@@ -13,6 +16,36 @@ COMPONENTS = {
 }
 
 _window = {"frame": None}
+
+DEVICES_FILE = os.path.join(
+    os.environ.get("LOCALAPPDATA")
+    or os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+    "TkinterOS", "devices.json")
+
+
+def load_components():
+    """Default hardware, replaced by whatever was saved from Boot Setup."""
+    components = {key: list(value) for key, value in COMPONENTS.items()}
+    try:
+        with open(DEVICES_FILE, encoding="utf-8") as source:
+            saved = json.load(source)
+        for key in components:
+            if isinstance(saved.get(key), list):
+                components[key] = [str(item) for item in saved[key]]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return components
+
+
+def save_components(components):
+    os.makedirs(os.path.dirname(DEVICES_FILE), exist_ok=True)
+    with open(DEVICES_FILE, "w", encoding="utf-8") as output:
+        json.dump(components, output, indent=2)
+
+
+def graphics_names():
+    names = [f"Nswift {model}" for _series, model in nswift.installed_drivers()]
+    return names + [n for n in load_components()["Display adapters"] if n not in names]
 
 
 def close_device_manager():
@@ -43,7 +76,7 @@ def open_device_manager(root, on_close=None):
     tk.Button(header, text="✕", command=close, relief="flat",
               bg="#1f4e79", fg="white").pack(side="right", padx=6)
 
-    tree = ttk.Treeview(frame, show="tree", height=9)
+    tree = ttk.Treeview(frame, show="tree", height=12)
     tree.pack(fill="x", padx=10, pady=(10, 6))
     info = tk.Text(frame, height=10, font=("Segoe UI", 10), relief="flat",
                    padx=10, pady=8, tabs=(180,))
@@ -88,12 +121,16 @@ def open_device_manager(root, on_close=None):
         for series, model in state["drivers"]:
             item = tree.insert(adapters, "end", text=f"Nswift {model}")
             devices[item] = (series, model)
-        if not state["drivers"]:
+        state["components"] = load_components()
+        for name in state["components"]["Display adapters"]:
+            item = tree.insert(adapters, "end", text=name)
+            simulated_components[item] = ("Display adapters", name)
+        if not state["drivers"] and not state["components"]["Display adapters"]:
             tree.insert(adapters, "end",
                         text="⚠ Basic Display Adapter (no Nswift driver)")
-        for name in ("Keyboards", "Mice and pointing devices", "Processors"):
-            tree.insert(computer, "end", text=name)
-        for category, components in COMPONENTS.items():
+        for category, components in state["components"].items():
+            if category == "Display adapters":
+                continue
             parent = tree.insert(computer, "end", text=category, open=True)
             for component in components:
                 item = tree.insert(parent, "end", text=component)
@@ -120,7 +157,8 @@ def open_device_manager(root, on_close=None):
     def watch():
         # Update by itself when a driver finishes installing
         if frame.winfo_exists():
-            if nswift.installed_drivers() != state["drivers"]:
+            if (nswift.installed_drivers() != state["drivers"]
+                    or load_components() != state["components"]):
                 refresh()
             frame.after(1500, watch)
 
