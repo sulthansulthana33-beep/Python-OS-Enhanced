@@ -105,7 +105,7 @@ The app stores its account database, app files, downloads, store data, and setti
 
 ## Project files
 
-- `Python OS Enhanced.py` — application source
+- `Python_OS_Enhanced.py` — application source
 - `run.bat` — Windows launcher and first-run setup
 - `requirements.txt` — Python package requirements
 - `tkinter_os.py` — alternate version with an app store
@@ -113,5 +113,8 @@ The app stores its account database, app files, downloads, store data, and setti
 - `install_snake.bat` — optional Snake game support
 - `assets/` — desktop and app images
 - `Nswift GPU Drivers/` — images used by the Nswift interface demo
+- -'App_Store.py' - App store function
+- 'Device_Manager.py'- Device Manager of the OS
+- 
 
 MIT License. See the `LICENSE` file.
