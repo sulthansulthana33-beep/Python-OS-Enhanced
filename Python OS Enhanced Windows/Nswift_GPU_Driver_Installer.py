@@ -1,7 +1,10 @@
 import json
+import math
 import os
 import random
+import time
 import tkinter as tk
+from array import array
 
 from PIL import Image, ImageTk
 
@@ -48,6 +51,31 @@ def gpu_details(model):
     return details
 
 
+# ============================================================
+# EDIT HERE: SIMULATED FPS (higher number = faster GPU)
+# ============================================================
+# FPS of each GPU on the "Balanced" preference.
+GPU_FPS = {
+    "BlueForce AGX 190": 240, "BlueForce AGX 180": 200,
+    "BlueForce AGX 170": 165, "BlueForce AGX 160": 130,
+    "BlueForce AGX 150": 100,
+    "Quadro Q9000": 180, "Quadro Q8000": 150,
+    "Quadro Q7000": 120, "Quadro Q6000": 95,
+    "AGX Pro 9900": 210, "AGX Pro 9800": 175,
+    "AGX Pro 9700": 140, "AGX Pro 9600": 110,
+    "Titan X90": 280, "Titan X80": 230, "Titan X70": 185,
+    "W1000": 90, "W2000": 125, "W3000": 170,
+}
+DEFAULT_FPS = 60  # used for a GPU that is not listed above
+
+# How each image preference changes the FPS (1.0 = no change)
+QUALITY_FPS = {"Performance": 1.4, "Balanced": 1.0, "Quality": 0.7}
+
+
+def simulated_fps(model, quality):
+    return GPU_FPS.get(model, DEFAULT_FPS) * QUALITY_FPS[quality]
+
+
 # GPU list
 # Nswift GPU Driver Installer - integrated Tkinter OS application.
 # All driver installation stages below are a visual simulation only.
@@ -75,7 +103,8 @@ GREEN, WHITE, GREY = "#76B900", "#f2f2f2", "#9a9a9a"
 MODES = {"Quiet": (25, 48, 0.7, 30), "Balanced": (45, 60, 0.85, 50),
          "Performance": (70, 72, 1.0, 75)}
 SETTINGS = {"mode": "Balanced", "auto_fan": True, "fan": 50,
-            "resolution": "1920 x 1080", "refresh": "144 Hz", "vsync": True}
+            "quality": "Balanced", "render": "Shaded", "speed": "Normal",
+            "animate": True, "resolution": "1920 x 1080", "refresh": "144 Hz", "vsync": True}
 
 
 def font(size=11, bold=False):
@@ -145,6 +174,251 @@ def meter(parent, width, height=8):
 
 
 # ============================================================
+# 3D PREVIEW (real 3D maths drawn on a Tkinter canvas)
+# ============================================================
+# Preference: (segments around the ring, segments around the tube)
+QUALITY = {"Performance": (14, 7), "Balanced": (24, 12), "Quality": (36, 18)}
+SPEEDS = {"Slow": 0.5, "Normal": 1.2, "Fast": 2.5}
+
+
+def torus(rings, sides):
+    """Return the four corner points and surface normal of every face."""
+    def point(i, j):
+        u, v = 2 * math.pi * i / rings, 2 * math.pi * j / sides
+        r = 1.5 + 0.6 * math.cos(v)
+        return r * math.cos(u), r * math.sin(u), 0.6 * math.sin(v)
+
+    faces = []
+    for i in range(rings):
+        u = 2 * math.pi * (i + 0.5) / rings
+        for j in range(sides):
+            v = 2 * math.pi * (j + 0.5) / sides
+            normal = (math.cos(v) * math.cos(u), math.cos(v) * math.sin(u),
+                      math.sin(v))
+            corners = [point(i, j), point(i + 1, j),
+                       point(i + 1, j + 1), point(i, j + 1)]
+            faces.append((corners, normal))
+    return faces
+
+
+# GPU rendering through OpenGL. Needs: pip install moderngl
+VERTEX_SHADER = """
+#version 330
+uniform mat3 rotation;
+in vec3 position;
+in vec3 normal;
+out vec3 n;
+void main() {
+    vec3 p = rotation * position;
+    n = rotation * normal;
+    float w = 5.5 - p.z;
+    gl_Position = vec4(p.x * 330.0 / 270.0, p.y * 330.0 / 135.0,
+                       -p.z / 4.0 * w, w);
+}
+"""
+FRAGMENT_SHADER = """
+#version 330
+uniform bool flat_colour;
+uniform vec3 colour;
+in vec3 n;
+out vec4 result;
+void main() {
+    float light = max(0.0, dot(normalize(n), vec3(-0.4, -0.5, 0.77)));
+    vec3 lit = colour * (0.18 + 0.82 * light) + vec3(0.55 * pow(light, 24.0));
+    result = vec4(flat_colour ? colour : lit, 1.0);
+}
+"""
+
+
+class GpuRenderer:
+    def __init__(self):
+        import moderngl
+        self.gl = moderngl
+        self.ctx = moderngl.create_standalone_context(require=330)
+        self.name = self.ctx.info["GL_RENDERER"]
+        software = ("llvmpipe", "softpipe", "swiftshader", "gdi generic",
+                    "microsoft basic render")
+        if any(word in self.name.lower() for word in software):
+            raise RuntimeError("no graphics card available to OpenGL")
+        self.program = self.ctx.program(vertex_shader=VERTEX_SHADER,
+                                        fragment_shader=FRAGMENT_SHADER)
+        size = (540, 270)
+        samples = min(4, self.ctx.max_samples)  # real anti-aliasing
+        self.target = self.ctx.framebuffer(
+            self.ctx.renderbuffer(size, samples=samples),
+            self.ctx.depth_renderbuffer(size, samples=samples))
+        self.output = self.ctx.simple_framebuffer(size)
+        self.meshes = {}
+
+    def mesh(self, quality):
+        if quality not in self.meshes:
+            values = array("f")
+            for corners, _ in torus(*QUALITY[quality]):
+                for index in (0, 1, 2, 0, 2, 3):
+                    x, y, z = corners[index]
+                    ring = 1.5 / math.hypot(x, y)  # centre of the tube
+                    values.extend((x, y, z, (x - x * ring) / 0.6,
+                                   (y - y * ring) / 0.6, z / 0.6))
+            buffer = self.ctx.buffer(values.tobytes())
+            self.meshes[quality] = self.ctx.vertex_array(
+                self.program, [(buffer, "3f 3f", "position", "normal")])
+        return self.meshes[quality]
+
+    def render(self, ax, ay, quality, style):
+        ca, sa, cb, sb = math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay)
+        # Column by column: turn around X, then around Y
+        self.program["rotation"].value = (
+            cb, 0.0, -sb, sb * sa, ca, cb * sa, sb * ca, -sa, cb * ca)
+        mesh = self.mesh(quality)
+        self.target.use()
+        self.ctx.clear(0.043, 0.043, 0.043, depth=1.0)
+        self.ctx.enable(self.gl.DEPTH_TEST)
+        self.ctx.depth_func = "<="
+        green = (0.463, 0.725, 0.0)
+        self.ctx.wireframe = style == "Wireframe"
+        self.program["flat_colour"].value = style == "Wireframe"
+        self.program["colour"].value = green
+        mesh.render()
+        if style == "Shaded + edges":
+            self.ctx.wireframe = True
+            self.program["flat_colour"].value = True
+            self.program["colour"].value = (0.1, 0.1, 0.1)
+            mesh.render()
+        self.ctx.wireframe = False
+        self.ctx.copy_framebuffer(self.output, self.target)
+        return Image.frombytes("RGB", (540, 270), self.output.read())
+
+
+_gpu = {"tried": False, "renderer": None}
+
+
+def get_gpu_renderer():
+    """Create the GPU renderer once; None means draw with the CPU."""
+    if not _gpu["tried"]:
+        _gpu["tried"] = True
+        try:
+            _gpu["renderer"] = GpuRenderer()
+        except Exception as error:  # missing module, driver or OpenGL 3.3
+            print(f"Nswift preview uses CPU drawing: {error}")
+    return _gpu["renderer"]
+
+
+def build_3d_page(tab, model):
+    canvas = tk.Canvas(tab, width=540, height=270, bg="#0b0b0b",
+                       highlightthickness=1, highlightbackground=LINE,
+                       cursor="fleur")
+    canvas.pack(anchor="w")
+    view = {"ax": 0.9, "ay": 0.0, "mouse": None, "time": time.perf_counter(),
+            "fps": 0.0, "fps_time": 0.0, "shown": None, "quality": None, "faces": []}
+
+    def press(event):
+        view["mouse"] = (event.x, event.y)
+
+    def drag(event):
+        x, y = view["mouse"]
+        view["ay"] += (event.x - x) * 0.01
+        view["ax"] += (event.y - y) * 0.01
+        press(event)
+
+    canvas.bind("<ButtonPress-1>", press)
+    canvas.bind("<B1-Motion>", drag)
+    canvas.bind("<ButtonRelease-1>", lambda _e: view.update(mouse=None))
+
+    controls = tk.Frame(tab, bg=BG)
+    controls.pack(anchor="w", fill="x", pady=(10, 0))
+    for column, (title, key, values) in enumerate((
+            ("Image preference", "quality", list(QUALITY)),
+            ("Rendering", "render", ["Shaded", "Shaded + edges", "Wireframe"]),
+            ("Rotation speed", "speed", list(SPEEDS)))):
+        text(controls, title, color=GREY).grid(row=0, column=column, sticky="w")
+        dropdown(controls, values, SETTINGS[key],
+                 lambda v, k=key: SETTINGS.update({k: v}), 13).grid(
+                     row=1, column=column, padx=(0, 10), sticky="w")
+    toggle(tab, "Animate preview", SETTINGS["animate"],
+           lambda v: SETTINGS.update(animate=v)).pack(anchor="w", pady=12)
+    text(tab, "Drag the model to turn it. These settings change this "
+         "preview only.", 10, GREY).pack(anchor="w")
+
+    def rotate(point):
+        x, y, z = point
+        ca, sa = math.cos(view["ax"]), math.sin(view["ax"])
+        cb, sb = math.cos(view["ay"]), math.sin(view["ay"])
+        y, z = y * ca - z * sa, y * sa + z * ca
+        return x * cb + z * sb, y, z * cb - x * sb
+
+    renderer = {"gpu": get_gpu_renderer()}
+    text(tab, f"GPU: Nswift {model} (simulated)", 11, GREEN, True).pack(anchor="w")
+
+    def overlay():
+        now = time.perf_counter()
+        # Refresh twice a second, or at once when the preference changes
+        if now - view["fps_time"] > 0.5 or view["shown"] != SETTINGS["quality"]:
+            view["fps_time"], view["shown"] = now, SETTINGS["quality"]
+            view["fps"] = (simulated_fps(model, SETTINGS["quality"])
+                           * random.uniform(0.97, 1.03))
+        canvas.create_text(10, 10, anchor="nw", fill=WHITE, font=font(10, True),
+                           text=f"{view['fps']:.0f} FPS (simulated)  |  "
+                                f"{len(view['faces'])} polygons")
+
+    def draw():
+        if view["quality"] != SETTINGS["quality"]:
+            view["quality"] = SETTINGS["quality"]
+            view["faces"] = torus(*QUALITY[view["quality"]])
+        if renderer["gpu"]:
+            try:
+                image = renderer["gpu"].render(
+                    view["ax"], view["ay"], SETTINGS["quality"], SETTINGS["render"])
+                view["photo"] = ImageTk.PhotoImage(image, master=canvas)
+                canvas.delete("all")
+                canvas.create_image(1, 1, anchor="nw", image=view["photo"])
+                overlay()
+                return
+            except Exception as error:
+                renderer["gpu"] = None
+                print(f"Nswift preview switched to CPU drawing: {error}")
+        wire = SETTINGS["render"] == "Wireframe"
+        visible = []
+        for corners, normal in view["faces"]:
+            points = [rotate(c) for c in corners]
+            nx, ny, nz = rotate(normal)
+            light = max(0.0, -0.4 * nx - 0.5 * ny + 0.77 * nz)
+            visible.append((sum(q[2] for q in points), points, light, nz))
+        visible.sort(key=lambda face: face[0])  # far faces are drawn first
+
+        canvas.delete("all")
+        for _, points, light, nz in visible:
+            screen = []
+            for x, y, z in points:
+                scale = 330 / (5.5 - z)  # perspective: near looks bigger
+                screen += (270 + x * scale, 135 + y * scale)
+            if wire:
+                canvas.create_polygon(screen, fill="", outline=GREEN)
+                continue
+            shade = 0.18 + 0.82 * light
+            shine = int(140 * light ** 12)
+            colour = "#%02x%02x%02x" % tuple(
+                min(255, int(c * shade) + shine) for c in (118, 185, 0))
+            edge = "#1a1a1a" if SETTINGS["render"] == "Shaded + edges" else colour
+            canvas.create_polygon(screen, fill=colour, outline=edge)
+        overlay()
+
+    def animate():
+        if not canvas.winfo_exists():
+            return
+        now = time.perf_counter()
+        step, view["time"] = now - view["time"], now
+        if canvas.winfo_ismapped():  # no work while another page is open
+            if SETTINGS["animate"] and view["mouse"] is None:
+                amount = SPEEDS[SETTINGS["speed"]] * min(step, 0.1)
+                view["ay"] += amount
+                view["ax"] += amount * 0.4
+            draw()
+        canvas.after(16, animate)
+
+    animate()
+
+
+# ============================================================
 # CONTROL PANEL (readings are simulated)
 # ============================================================
 def build_control_panel(page, series, model, on_back):
@@ -170,7 +444,7 @@ def build_control_panel(page, series, model, on_back):
         links[name].configure(bg=CARD, fg=GREEN)
 
     for group, names in (("MONITOR", ("Performance", "System info")),
-                         ("SETTINGS", ("Power and cooling", "Display")),
+                         ("SETTINGS", ("3D settings", "Power and cooling", "Display")),
                          ("SUPPORT", ("Drivers",))):
         text(sidebar, group, 9, GREY, True).pack(anchor="w", padx=16, pady=(16, 4))
         for name in names:
@@ -220,6 +494,8 @@ def build_control_panel(page, series, model, on_back):
 
     button(tabs["System info"], "Copy details", copy_specs, False).pack(
         anchor="w", pady=10)
+
+    build_3d_page(tabs["3D settings"], model)
 
     # Power and cooling
     power = tabs["Power and cooling"]
