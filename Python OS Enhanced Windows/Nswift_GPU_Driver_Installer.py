@@ -56,9 +56,9 @@ def gpu_details(model):
 # ============================================================
 # FPS of each GPU on the "Balanced" preference.
 GPU_FPS = {
-    "BlueForce AGX 190": 240, "BlueForce AGX 180": 200,
-    "BlueForce AGX 170": 165, "BlueForce AGX 160": 130,
-    "BlueForce AGX 150": 100,
+    "BlueForce AGX 190": 390, "BlueForce AGX 180": 330,
+    "BlueForce AGX 170": 270, "BlueForce AGX 160": 200,
+    "BlueForce AGX 150": 150,
     "Quadro Q9000": 180, "Quadro Q8000": 150,
     "Quadro Q7000": 120, "Quadro Q6000": 95,
     "AGX Pro 9900": 210, "AGX Pro 9800": 175,
