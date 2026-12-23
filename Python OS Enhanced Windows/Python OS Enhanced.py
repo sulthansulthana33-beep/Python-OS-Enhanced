@@ -12,6 +12,7 @@ from PIL import Image, ImageTk
 
 
 
+BOOT_STARTUP_TARGETS = {"Desktop": None, "Local AI Assistant": None, "Task Manager": None}
 PROJECT_DIRECTORY = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "assets")
 
@@ -5091,8 +5092,9 @@ def advance_boot():
         boot_state["finish_id"] = root.after(250, finish_boot)
 
 def enter_boot_setup(event=None):
-    if not desktop_authenticated or not boot_state["booting"] or boot_state["setup_open"]:
+    if not desktop_authenticated or boot_state["setup_open"]:
         return "break"
+    opening_during_boot = boot_state["booting"]
     for key in ("advance_id", "finish_id"):
         callback_id = boot_state[key]
         if callback_id is not None:
@@ -5102,7 +5104,8 @@ def enter_boot_setup(event=None):
                 pass
             boot_state[key] = None
     boot_state["setup_open"] = True
-    boot_status.config(text="Startup paused · Boot Setup is open")
+    if opening_during_boot:
+        boot_status.config(text="Startup paused · Boot Setup is open")
 
     setup = tk.Toplevel(root)
     setup.state('zoomed')
@@ -5513,8 +5516,9 @@ def enter_boot_setup(event=None):
             pass
         setup.destroy()
         boot_state["setup_open"] = False
-        boot_status.config(text="Resuming startup...")
-        boot_state["advance_id"] = root.after(80, advance_boot)
+        if opening_during_boot:
+            boot_status.config(text="Resuming startup...")
+            boot_state["advance_id"] = root.after(80, advance_boot)
 
     def continue_boot(save_changes=False):
         if save_changes:
@@ -5527,7 +5531,8 @@ def enter_boot_setup(event=None):
                     "Boot Setup",
                     f"Could not save settings in this Windows account's app-data folder. The choices will apply for this boot only.\n\n{exc}",
                     parent=setup)
-            apply_boot_theme(boot_settings["theme"])
+            if opening_during_boot:
+                apply_boot_theme(boot_settings["theme"])
         leave_setup()
 
     ttk.Button(footer, text="Continue without saving",
@@ -5541,6 +5546,7 @@ def enter_boot_setup(event=None):
     setup.focus_force()
     return "break"
 
+BOOT_STARTUP_TARGETS.update({"Local AI Assistant": open_local_ai, "Task Manager": open_task_manager})
 root.bind_all("<F2>", enter_boot_setup, add="+")
 root.bind_all("<F5>", open_project_recovery_console, add="+")
 root.after_idle(root.focus_force)
