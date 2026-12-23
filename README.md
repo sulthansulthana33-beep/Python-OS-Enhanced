@@ -1,69 +1,85 @@
-# Python OS Enhanced
+Python OS Enhanced
 
-Python OS Enhanced is a Windows desktop simulation built with Python and Tkinter. It provides a Windows-style desktop and a collection of small apps in one window. It is not a separate operating system and does not replace or boot instead of Windows.
-## Owned By
-This Python OS Enhanced is owned by Muhammed Sulthan N
+A Windows-style desktop simulation built with Python and Tkinter, with a start menu, built-in apps and a boot sequence. It runs on top of Windows. It is not a separate operating system and does not replace Windows.
 
+Owned by: Muhammed Sulthan N
+Website: https://sulthansulthana33-beep.github.io/Python-OS-Enhanced/
 
-## Requirements
+Contents
+Requirements
+Install and run
+Features
+Using the program
+What is simulated
+Safety and local data
+Project files
+License
+Requirements
+Windows
+Python 3.9 or newer, installed with Tcl/Tk
+Pillow 9.1 or newer
+Install and run
 
-- Windows (the included launcher and system integrations are Windows-specific)
-- Python 3.9 or newer, installed with Tcl/Tk
-- Pillow 9.1 or newer
+Keep all the project files together in one folder, then double-click run.bat. On first launch it creates a virtual environment in %LOCALAPPDATA%\TkinterOS\venv and installs Pillow, which needs an internet connection.
 
-The included `run.bat` checks Python and Tkinter, creates an app-specific virtual environment under `%LOCALAPPDATA%\TkinterOS\venv`, and installs Pillow from `requirements.txt` on the first launch. An internet connection is needed for that first dependency installation.
+To run it manually:
 
-## Run
-
-1. Keep `Python OS Enhanced.py`, `run.bat`, `requirements.txt`, `assets/`, and `Nswift GPU Drivers/` together in this folder.
-2. Double-click `run.bat`.
-
-To install the dependency manually instead, open Command Prompt in this folder and run:
-
-```bat
 py -3 -m pip install -r requirements.txt
-py -3 "Python OS Enhanced.py"
-```
+py -3 Python_OS_Enhanced.py
+Features
+App	What it does
+Desktop and Start menu	Shortcuts, app search, clock and settings
+App Store	Installs, runs and removes single-file Python apps
+Music Player	Plays MP3, WAV and WMA with a playlist, seek bar and volume
+Calculator, Notepad, Paint	Everyday tools
+File Explorer	Browses the app's managed folders
+Browser	Opens web addresses in your default Windows browser
+Snake Game	Arrow keys or WASD, Esc to close
+Project Shell	Built-in commands only; Windows commands are disabled
+Task Manager	Simulated processes and performance graphs
+Device Manager	Simulated hardware and Nswift drivers
+Security Center	Diagnostics and, where available, Microsoft Defender scans
+Local AI Assistant	Chat with a local Ollama model
+Amazon (demo)	Practice marketplace with cart, orders and demo wallet
+Nswift GPU Driver Installer	Demonstration driver installer and control panel
+Using the program
 
-## Included features
+App Store. Open it from the Start menu or type start store in Project Shell. Choose an app and click Install, then Run. The built-in catalog has Clock, Turtle Paint, Tower of Hanoi, Sorting Visualizer, Yin Yang, Forest and Byte Design, downloaded from Python's official GitHub repository and checked against a SHA-256 checksum. Install from link accepts an HTTPS link to a .py file.
 
-- Desktop shell with a start menu, shortcuts, clock, settings, and window controls
-- Calculator, Notepad, paint canvas, file explorer, and a local command panel with built-in commands
-- Local app accounts and settings stored in the current Windows user's app-data folder
-- Task Manager-style project activity display
-- Device Manager view that reads the Windows Plug and Play device list
-- Security Center diagnostics and, when Windows PowerShell and Microsoft Defender are available, on-demand Defender scan actions
-- Local AI connector for Ollama at `127.0.0.1`; Ollama and a model must be installed separately
-- Store, marketplace, and checkout screens for demonstration
-- Nswift GPU installer interface demo
-- Virtual recovery volumes and firmware-style settings
+Music Player. Open it from the Start menu or type start music. Click Add to choose songs.
 
-## What is simulated
+Boot Setup. Sign in, then press F2 while the desktop is booting. Here you can change startup, performance, security and display settings. The Devices tab adds or removes processors, display adapters, network adapters and other components. Device changes save immediately and appear in Device Manager. Task Manager shows the CPU, GPU and network adapter names.
 
-Several screens are demonstrations and do not report or change real system state:
+Recovery tools. Press F5 on the locked desktop, if your security profile allows it.
 
-- Task Manager CPU, memory, disk, network, GPU, and VRAM readings are synthetic sample values.
-- Firmware-style CPU/GPU performance profiles and security settings only change this app's saved settings. They do not tune hardware, secure boot, or Windows security.
-- Recovery volumes are virtual examples. Formatting them does not format a Windows drive or delete your files.
-- The Store and marketplace are local demos. They do not sell products or process payments; do not enter real payment details.
-- Nswift does not detect the GPU or download/install drivers.
+Local AI Assistant. Install Ollama and a model first. The app connects to 127.0.0.1:11434.
 
-The Device Manager reads present Windows devices but is read-only. Defender actions are on-demand scans through Windows' own tools, not a replacement antivirus. Apps launched by this project run with your normal Windows account permissions; the project is not a security sandbox.
+What is simulated
+Task Manager usage figures are generated sample values.
+Device Manager hardware is virtual. It does not read or change your PC's devices.
+Boot Setup CPU, GPU and Secure Boot settings affect only this project.
+Recovery volumes are virtual. Formatting them does not erase real drives.
+The marketplace does not sell anything or take payments. Do not enter real card details.
+The Nswift installer does not install real drivers.
+Safety and local data
 
-## Local data
+Apps run with your normal Windows account permissions. This project is not a security sandbox, so only install App Store links from authors you trust.
 
-The app stores its account database, app files, downloads, store data, and settings under `%LOCALAPPDATA%\TkinterOS`. This folder is separate for each Windows account. Local app passwords are stored as salted PBKDF2 hashes.
+Accounts, settings, installed apps and downloads are stored under %LOCALAPPDATA%\TkinterOS, separately for each Windows user. Local account passwords are stored as salted PBKDF2 hashes.
 
-## Project files
+Project files
+File or folder	Purpose
+Python_OS_Enhanced.py	Main program
+App_Store.py	App Store
+Music_Player.py	Music Player
+Device_Manager.py	Device Manager and saved hardware list
+Nswift_GPU_Driver_Installer.py	Nswift installer demo
+run.bat	Windows launcher and first-run setup
+requirements.txt	Python packages
+assets/	Desktop and app images
+Nswift GPU Drivers/	Images for the Nswift demo
+game.py	Game
+install_snake.bat	Snake game installer script
+License
 
-- `Python OS Enhanced.py` — application source
-- `run.bat` — Windows launcher and first-run setup
-- `requirements.txt` — Python package requirements
-- `assets/` — desktop and app images
-- `Nswift GPU Drivers/` — images used by the Nswift interface demo
-- 'game.py' - Game
-- 'install_snake.bat' 
-
-  ##License
-  MIT License
-  
+MIT License
