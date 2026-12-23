@@ -1,4 +1,5 @@
 import tkinter as tk
+import Nswift_GPU_Driver_Installer as nswift
 import shutil
 import urllib.request
 import urllib.error
@@ -741,171 +742,20 @@ def open_file_explorer():
     show_home()
 
 
-# Nswift GPU Driver Installer - integrated Tkinter OS application.
-# All driver installation stages below are a visual simulation only.
-NSWIFT_GPU_DATABASE = {
-    "BlueForce": ["BlueForce AGX 190", "BlueForce AGX 180", "BlueForce AGX 170",
-                  "BlueForce AGX 160", "BlueForce AGX 150"],
-    "Quadro": ["Quadro Q9000", "Quadro Q8000", "Quadro Q7000", "Quadro Q6000"],
-    "AGX Pro": ["AGX Pro 9900", "AGX Pro 9800", "AGX Pro 9700", "AGX Pro 9600"],
-    "Titan": ["Titan X90", "Titan X80", "Titan X70"],
-    "W series":["W1000","W2000","W3000"]
-}
-NSWIFT_ASSETS_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "Nswift GPU Drivers")
-NSWIFT_MAIN_BACKGROUND = os.path.join(NSWIFT_ASSETS_DIRECTORY, "Nswift_logo.png")
-NSWIFT_INSTALL_BACKGROUND = os.path.join(NSWIFT_ASSETS_DIRECTORY, "2nd_image.png")
-_nswift_state = {"selection": None, "installation": None}
+# Nswift GPU Driver Installer lives in Nswift_GPU_Driver_Installer.py.
+def open_nswift_installer():
+    if desktop_authenticated:
+        nswift.open_nswift_installer(root)
+
+
+def open_nswift_control_panel():
+    if desktop_authenticated:
+        nswift.open_control_panel(root)
 
 
 def close_nswift_installer():
-    """Close the embedded installer without changing the desktop state."""
-    panel = _nswift_state.get("selection")
-    _nswift_state["selection"] = None
-    _nswift_state["installation"] = None
-    if panel is not None:
-        try:
-            if panel.winfo_exists():
-                panel.destroy()
-        except tk.TclError:
-            pass
-
-
-def open_nswift_installer():
-    """Show Nswift as a panel inside Tkinter OS; never minimize the OS window."""
-    if not desktop_authenticated:
-        return
-
-    existing = _nswift_state.get("selection")
-    if existing is not None:
-        try:
-            if existing.winfo_exists():
-                existing.lift()
-                return
-        except tk.TclError:
-            pass
-
-    w, h = 800, 600
-    panel = tk.Frame(root, width=w, height=h, bg="#101820",
-                     highlightbackground="#59718d", highlightthickness=2)
-    panel.place(relx=0.5, rely=0.5, anchor="center", width=w, height=h)
-    panel.lift()
-    _nswift_state["selection"] = panel
-    pages = {}
-    jobs = {"progress": None}
-
-    def add_background(page, path):
-        try:
-            with Image.open(path) as source:
-                image = source.convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
-            photo = ImageTk.PhotoImage(image, master=root)
-            label = tk.Label(page, image=photo, bd=0)
-            label.image = photo
-            label.place(x=0, y=0, width=w, height=h)
-        except (OSError, ValueError) as exc:
-            print(f"Nswift background unavailable: {path}: {exc}")
-
-    def new_page(image_path):
-        page = tk.Frame(panel, width=w, height=h, bg="#101820")
-        page.place(x=0, y=0, width=w, height=h)
-        add_background(page, image_path)
-        pages[id(page)] = page
-        return page
-
-    def label(page, text, x, y, size=17, color="white"):
-        widget = tk.Label(page, text=text, font=("Arial", size, "bold"),
-                          bg="#222222", fg=color, justify="center", padx=12, pady=7)
-        widget.place(x=x, y=y, anchor="center")
-        return widget
-
-    selection = new_page(NSWIFT_MAIN_BACKGROUND)
-    label(selection, "Nswift GPU Driver Installer", 400, 65, 26)
-    label(selection, "Select GPU Series", 400, 185, 17)
-
-    model_menu = ttk.Combobox(selection, values=NSWIFT_GPU_DATABASE["BlueForce"],
-                              state="readonly", width=38)
-    model_menu.place(x=250, y=315)
-    def update_models(series):
-        models = NSWIFT_GPU_DATABASE[series]
-        model_menu.configure(values=models)
-        model_menu.current(0)
-
-    series_menu = ttk.Combobox(selection, values=list(NSWIFT_GPU_DATABASE),
-                               state="readonly", width=38)
-    series_menu.bind("<<ComboboxSelected>>", lambda _event: update_models(series_menu.get()))
-    series_menu.place(x=250, y=215)
-    label(selection, "Select GPU Model", 400, 285, 17)
-    series_menu.current(0)
-    model_menu.current(0)
-
-    def cancel_job():
-        if jobs["progress"] is not None:
-            try:
-                panel.after_cancel(jobs["progress"])
-            except tk.TclError:
-                pass
-            jobs["progress"] = None
-
-    def exit_installer():
-        cancel_job()
-        close_nswift_installer()
-
-    def open_installation():
-        cancel_job()
-        selected_series = series_menu.get()
-        selected_model = model_menu.get()
-        installation = new_page(NSWIFT_INSTALL_BACKGROUND)
-        _nswift_state["installation"] = installation
-        installation.lift()
-        label(installation, "Nswift Driver Installation", 400, 75, 28)
-        label(installation, f"GPU Series: {selected_series}\nInstalling driver for:\nNswift {selected_model}",
-              400, 190, 20, "#00BFFF")
-        status = label(installation, "Preparing installation...", 400, 310, 16)
-        bar = ttk.Progressbar(installation, length=500, maximum=100, value=0)
-        bar.place(x=150, y=360, height=20)
-        pct = label(installation, "0%", 400, 420, 20)
-        label(installation, "Simulation only: no real drivers are installed.", 400, 557, 11)
-        progress = 0
-
-        def finish_installation():
-            cancel_job()
-            _nswift_state["installation"] = None
-            installation.destroy()
-            selection.lift()
-
-        finish = ttk.Button(installation, text="Finish", command=finish_installation)
-        back = ttk.Button(installation, text="Back", command=finish_installation)
-        back.place(x=15, y=15)
-
-        def update_progress():
-            nonlocal progress
-            jobs["progress"] = None
-            if not installation.winfo_exists():
-                return
-            progress += 1
-            bar.configure(value=progress)
-            pct.configure(text=f"{progress}%")
-            if progress < 20:
-                message = "Preparing installation..."
-            elif progress < 45:
-                message = "Checking GPU compatibility (simulated)..."
-            elif progress < 75:
-                message = "Extracting driver files (simulated)..."
-            elif progress < 100:
-                message = "Configuring driver components (simulated)..."
-            else:
-                message = "Installation simulation completed!"
-                finish.place(x=310, y=475)
-            status.configure(text=message)
-            if progress < 100:
-                jobs["progress"] = panel.after(80, update_progress)
-
-        jobs["progress"] = panel.after(500, update_progress)
-
-    ttk.Button(selection, text="Install Driver", command=open_installation).place(
-        x=290, y=410, width=220, height=45)
-    ttk.Button(selection, text="Back to desktop", command=exit_installer).place(
-        x=310, y=505, width=180, height=35)
-    selection.lift()
+    nswift.close_nswift_installer()
+    nswift.close_control_panel()
 
 
 # Start menu and taskbar panels
@@ -963,9 +813,12 @@ def open_start_menu(search_first=False):
         
     ]
 
+    if nswift.installed_driver():
+        apps.insert(2, ("Nswift Control Panel", open_nswift_control_panel))
+
     def launch(action):
         menu.destroy()
-        if action is open_nswift_installer:
+        if action in (open_nswift_installer, open_nswift_control_panel):
             root.after(120, action)
         else:
             action()
