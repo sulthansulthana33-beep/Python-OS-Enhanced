@@ -58,7 +58,7 @@ if errorlevel 1 (
     )
 )
 
-"%VENV_PYTHON%" "%~dp0Python OS Enhanced.py"
+"%VENV_PYTHON%" "%~dp0Python_OS_Enhanced.py"
 if errorlevel 1 (
     echo Tkinter OS closed with an error. The message is shown above.
     pause
