@@ -1,3 +1,4 @@
+import datetime
 import colorsys
 import csv
 import json
@@ -6,6 +7,7 @@ import os
 import random
 import time
 import tkinter as tk
+from tkinter import messagebox
 from tkinter import filedialog
 from array import array
 
@@ -1199,6 +1201,29 @@ def save_driver(series, model):
         print(f"Nswift could not save the driver: {error}")
 
 
+def history_file():
+    return os.path.join(os.path.dirname(STATE_FILE), "nswift_history.json")
+
+
+def load_history():
+    try:
+        with open(history_file(), encoding="utf-8") as file:
+            data = json.load(file)
+        return [str(line) for line in data][-12:]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def add_history(line):
+    lines = load_history() + [f"{datetime.datetime.now():%d %b %Y %H:%M}  {line}"]
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(history_file(), "w", encoding="utf-8") as file:
+            json.dump(lines[-12:], file)
+    except OSError as error:
+        print(f"Nswift could not save the history: {error}")
+
+
 _control_panel = {"frame": None}
 
 
@@ -1333,7 +1358,7 @@ def open_nswift_installer(root, on_exit=None):
         if on_exit:
             on_exit()
 
-    def open_installation():
+    def open_installation(components=None):
         cancel_job()
         selected_series = series_menu.variable.get()
         selected_model = model_menu.variable.get()
@@ -1358,6 +1383,8 @@ def open_nswift_installer(root, on_exit=None):
 
         def complete_installation():
             save_driver(selected_series, selected_model)
+            kind = "Custom: " + (", ".join(components) or "driver only") if components is not None else "Express"
+            add_history(f"Installed {selected_model} ({kind})")
             cancel_job()
             close_nswift_installer()
             open_control_panel(root, on_close=on_exit)
@@ -1391,8 +1418,113 @@ def open_nswift_installer(root, on_exit=None):
 
         jobs["progress"] = panel.after(500, update_progress)
 
-    button(selection, "INSTALL DRIVER", open_installation).place(
+    installed_label = label(selection, "", 400, 125, 11, "#00BFFF")
+
+    def refresh_status():
+        driver = installed_driver()
+        installed_label.configure(
+            text=f"Installed: Nswift {driver[1]}" if driver else "No driver installed")
+        for widget in (panel_button, remove_button):
+            widget.configure(state="normal" if driver else "disabled")
+
+    def overlay(title):
+        card = tk.Frame(selection, bg="#101820", highlightbackground="#59718d",
+                        highlightthickness=2)
+        card.place(x=400, y=300, anchor="center", width=640, height=500)
+        tk.Label(card, text=title, font=("Arial", 18, "bold"), bg="#101820",
+                 fg="white").pack(pady=14)
+        button(card, "Close", card.destroy, False).pack(side="bottom", pady=12)
+        return card
+
+    def table(card, headings, rows):
+        grid = tk.Frame(card, bg="#101820")
+        grid.pack()
+        for r, row in enumerate([headings, *rows]):
+            for c, value in enumerate(row):
+                tk.Label(grid, text=value, bg="#101820", anchor="w", wraplength=210,
+                         fg="#00BFFF" if r == 0 else "white",
+                         font=("Arial", 10, "bold" if r == 0 or c == 0 else "normal")
+                         ).grid(row=r, column=c, sticky="w", padx=10, pady=1)
+
+    def spec_rows(*models):
+        infos = [gpu_details(m) for m in models]
+        keys = dict.fromkeys(k for info in infos for k in info)
+        rows = [[k, *(info.get(k, "Not specified") for info in infos)] for k in keys]
+        return rows + [["Speed (FPS)", *(GPU_FPS.get(m, DEFAULT_FPS) for m in models)]]
+
+    def show_specs():
+        model = model_menu.variable.get()
+        table(overlay("Full specifications"), ["Spec", model], spec_rows(model))
+
+    def show_compare():
+        card = overlay("Compare GPUs")
+        every = [m for group in NSWIFT_GPU_DATABASE.values() for m in group]
+        result = tk.Frame(card, bg="#101820")
+
+        def compare(other):
+            for child in result.winfo_children():
+                child.destroy()
+            model = model_menu.variable.get()
+            table(result, ["Spec", model, other], spec_rows(model, other))
+
+        dropdown(card, every, every[0], compare, 30).pack(pady=(0, 8))
+        result.pack()
+        compare(every[0])
+
+    def show_history():
+        card = overlay("Install history")
+        tk.Label(card, text="\n".join(reversed(load_history())) or "Nothing yet.",
+                 bg="#101820", fg="white", justify="left").pack()
+
+    def show_panel():
+        close_nswift_installer()
+        open_control_panel(root, on_close=on_exit)
+
+    def uninstall():
+        driver = installed_driver()
+        if driver and messagebox.askyesno(
+                "Uninstall", f"Remove the simulated driver for Nswift {driver[1]}?", parent=root):
+            if remove_driver(*driver):
+                close_control_panel()
+                add_history(f"Removed {driver[1]}")
+            refresh_status()
+
+    install_type = dropdown(selection, ["Express", "Custom"], "Express", width=9)
+    install_type.place(x=595, y=432, anchor="center")
+
+    def start_install():
+        if install_type.variable.get() == "Express":
+            open_installation()
+            return
+        card = overlay("Choose components")
+        tk.Label(card, text="Graphics driver (required)", bg="#101820",
+                 fg="white").pack(pady=4)
+        choices = {name: tk.BooleanVar(value=True) for name in
+                   ("Control Panel extras", "HD audio", "Physics engine", "Game optimiser")}
+        for name, value in choices.items():
+            tk.Checkbutton(card, text=name, variable=value, bg="#101820", fg="white",
+                           selectcolor="#222222", activebackground="#101820",
+                           activeforeground="white").pack(anchor="w", padx=220)
+
+        def go():
+            picked = [name for name, value in choices.items() if value.get()]
+            card.destroy()
+            open_installation(picked)
+
+        button(card, "Install selected", go).pack(pady=14)
+
+    button(selection, "INSTALL DRIVER", start_install).place(
         x=290, y=410, width=220, height=45)
+    extras = [("Full specs", show_specs), ("Compare", show_compare),
+              ("History", show_history), ("Control Panel", show_panel),
+              ("Uninstall", uninstall)]
+    made = []
+    for index, (name, command) in enumerate(extras):
+        widget = button(selection, name, command, False)
+        widget.place(x=25 + index * 153, y=464, width=138, height=32)
+        made.append(widget)
+    panel_button, remove_button = made[3], made[4]
+    refresh_status()
     button(selection, "Exit" if on_exit else "Back to desktop", exit_installer, False).place(
         x=310, y=505, width=180, height=35)
     selection.lift()
