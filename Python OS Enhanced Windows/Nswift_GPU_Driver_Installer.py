@@ -27,7 +27,7 @@ PROJECT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 #        "Any extra label": "any extra information",
 #    },
 
-SPEC_FIELDS = ("Architecture", "Cores","AI Cores" "Memory", "Memory type", "Bus width",
+SPEC_FIELDS = ("Architecture", "Cores","AI Cores", "Memory", "Memory type", "Bus width",
                "Base clock (MHz)", "Boost clock (MHz)", "Power (W)",
                "Outputs", "Release year")
 
@@ -803,7 +803,7 @@ def build_control_panel(page, series, model, on_back, start="Performance"):
     except (TypeError, ValueError):
         boost = 2500
     try:
-        vram = int(details["Memory"].split()[0])
+        vram = int(details["Memory"].upper().split("GB")[0])
     except (ValueError, IndexError):
         vram = 12
 
