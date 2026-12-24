@@ -106,6 +106,32 @@ NSWIFT_GPU_DATABASE = {
     "Titan": ["Titan X90", "Titan X80", "Titan X70"],
     "W series":["W1000","W2000","W3000"]
 }
+# GPUs added or edited with add_gpu.py are kept in gpus.json beside this file.
+CUSTOM_GPU_FILE = os.path.join(PROJECT_DIRECTORY, "gpus.json")
+
+
+def load_custom_gpus():
+    try:
+        with open(CUSTOM_GPU_FILE, encoding="utf-8") as file:
+            saved = json.load(file)
+        for model, info in saved.items():
+            series, fps, specs = str(info["series"]), int(info["fps"]), dict(info["specs"])
+            for models in NSWIFT_GPU_DATABASE.values():
+                if model in models:
+                    models.remove(model)
+            NSWIFT_GPU_DATABASE.setdefault(series, []).append(model)
+            GPU_FPS[model] = fps
+            GPU_DETAILS[model] = {**GPU_DETAILS.get(model, {}), **specs}
+        for series in [k for k, v in NSWIFT_GPU_DATABASE.items() if not v]:
+            del NSWIFT_GPU_DATABASE[series]
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"Nswift could not read gpus.json: {error}")
+
+
+load_custom_gpus()
+
 NSWIFT_ASSETS_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "Nswift GPU Drivers")
 NSWIFT_MAIN_BACKGROUND = os.path.join(NSWIFT_ASSETS_DIRECTORY, "Nswift_logo.png")
 NSWIFT_INSTALL_BACKGROUND = os.path.join(NSWIFT_ASSETS_DIRECTORY, "2nd_image.png")
