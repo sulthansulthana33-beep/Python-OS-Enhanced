@@ -1,12 +1,14 @@
+import csv
 import json
 import math
 import os
 import random
 import time
 import tkinter as tk
+from tkinter import filedialog
 from array import array
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 PROJECT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 
@@ -104,7 +106,8 @@ MODES = {"Quiet": (25, 48, 0.7, 30), "Balanced": (45, 60, 0.85, 50),
          "Performance": (70, 72, 1.0, 75)}
 SETTINGS = {"mode": "Balanced", "auto_fan": True, "fan": 50,
             "quality": "Balanced", "render": "Shaded", "speed": "Normal",
-            "animate": True, "resolution": "1920 x 1080", "refresh": "144 Hz", "vsync": True}
+            "animate": True, "shape": "Torus", "material": "Nswift green",
+            "light": -30, "shine": 24, "zoom": 1.0, "resolution": "1920 x 1080", "refresh": "144 Hz", "vsync": True}
 
 
 def font(size=11, bold=False):
@@ -181,23 +184,82 @@ QUALITY = {"Performance": (14, 7), "Balanced": (24, 12), "Quality": (36, 18)}
 SPEEDS = {"Slow": 0.5, "Normal": 1.2, "Fast": 2.5}
 
 
-def torus(rings, sides):
-    """Return the four corner points and surface normal of every face."""
-    def point(i, j):
-        u, v = 2 * math.pi * i / rings, 2 * math.pi * j / sides
-        r = 1.5 + 0.6 * math.cos(v)
-        return r * math.cos(u), r * math.sin(u), 0.6 * math.sin(v)
+SHAPES = ("Torus", "Sphere", "Torus knot", "Cube")
+RENDERS = ("Shaded", "Shaded + edges", "Wireframe", "Points")
+MATERIALS = {"Nswift green": (118, 185, 0), "Gold": (212, 160, 40),
+             "Chrome": (170, 180, 195), "Ruby": (200, 30, 70),
+             "Ocean": (30, 130, 210)}
 
+
+def light_vector(degrees):
+    """Direction of the lamp as it moves around the model."""
+    a = math.radians(degrees)
+    return 0.64 * math.sin(a), -0.5, 0.64 * math.cos(a)
+
+
+def unit(x, y, z):
+    length = math.sqrt(x * x + y * y + z * z) or 1.0
+    return x / length, y / length, z / length
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def surface(shape, u, v):
+    """A point and its outward direction; u and v run from 0 to 1."""
+    a, b = 2 * math.pi * u, 2 * math.pi * v
+    if shape == "Sphere":
+        n = (math.sin(b / 2) * math.cos(a), math.sin(b / 2) * math.sin(a),
+             -math.cos(b / 2))
+        return tuple(1.8 * c for c in n), n
+    if shape == "Torus":
+        n = (math.cos(b) * math.cos(a), math.cos(b) * math.sin(a), math.sin(b))
+        return (1.5 * math.cos(a) + 0.6 * n[0], 1.5 * math.sin(a) + 0.6 * n[1],
+                0.6 * n[2]), n
+
+    def knot(t):  # centre line of a 2,3 torus knot
+        r = 1.3 + 0.5 * math.cos(3 * t)
+        return (r * math.cos(2 * t), r * math.sin(2 * t),
+                0.5 * math.sin(3 * t))
+
+    centre = knot(a)
+    along = unit(*(p - q for p, q in zip(knot(a + 0.001), centre)))
+    side = unit(*cross(along, (0, 0, 1)))
+    up = cross(side, along)
+    n = tuple(math.cos(b) * s + math.sin(b) * t for s, t in zip(side, up))
+    return tuple(c + 0.28 * d for c, d in zip(centre, n)), n
+
+
+def build_mesh(shape, quality):
+    """Faces as (four corners, four corner normals, middle normal)."""
     faces = []
+    rings, sides = QUALITY[quality]
+    if shape == "Cube":
+        cells = max(1, sides // 3)
+        for axis in range(3):
+            for sign in (-1, 1):
+                def put(x, y):
+                    point = [1.2 * x, 1.2 * y]
+                    point.insert(axis, 1.2 * sign)
+                    return tuple(point)
+                normal = tuple(sign if k == axis else 0 for k in range(3))
+                for i in range(cells):
+                    for j in range(cells):
+                        x0, y0 = 2 * i / cells - 1, 2 * j / cells - 1
+                        x1, y1 = x0 + 2 / cells, y0 + 2 / cells
+                        faces.append(([put(x0, y0), put(x1, y0), put(x1, y1),
+                                       put(x0, y1)], [normal] * 4, normal))
+        return faces
+    if shape == "Torus knot":
+        rings, sides = rings * 3, max(6, sides * 2 // 3)
     for i in range(rings):
-        u = 2 * math.pi * (i + 0.5) / rings
         for j in range(sides):
-            v = 2 * math.pi * (j + 0.5) / sides
-            normal = (math.cos(v) * math.cos(u), math.cos(v) * math.sin(u),
-                      math.sin(v))
-            corners = [point(i, j), point(i + 1, j),
-                       point(i + 1, j + 1), point(i, j + 1)]
-            faces.append((corners, normal))
+            four = [surface(shape, (i + di) / rings, (j + dj) / sides)
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1))]
+            middle = surface(shape, (i + 0.5) / rings, (j + 0.5) / sides)[1]
+            faces.append(([p for p, _ in four], [n for _, n in four], middle))
     return faces
 
 
@@ -205,14 +267,15 @@ def torus(rings, sides):
 VERTEX_SHADER = """
 #version 330
 uniform mat3 rotation;
+uniform float zoom;
 in vec3 position;
 in vec3 normal;
 out vec3 n;
 void main() {
-    vec3 p = rotation * position;
+    vec3 p = rotation * position * zoom;
     n = rotation * normal;
     float w = 5.5 - p.z;
-    gl_Position = vec4(p.x * 330.0 / 270.0, p.y * 330.0 / 135.0,
+    gl_Position = vec4(p.x * 300.0 / 270.0, p.y * 300.0 / 120.0,
                        -p.z / 4.0 * w, w);
 }
 """
@@ -220,11 +283,13 @@ FRAGMENT_SHADER = """
 #version 330
 uniform bool flat_colour;
 uniform vec3 colour;
+uniform vec3 lamp;
+uniform float shine;
 in vec3 n;
 out vec4 result;
 void main() {
-    float light = max(0.0, dot(normalize(n), vec3(-0.4, -0.5, 0.77)));
-    vec3 lit = colour * (0.18 + 0.82 * light) + vec3(0.55 * pow(light, 24.0));
+    float light = max(0.0, dot(normalize(n), normalize(lamp)));
+    vec3 lit = colour * (0.18 + 0.82 * light) + vec3(0.55 * pow(light, shine));
     result = vec4(flat_colour ? colour : lit, 1.0);
 }
 """
@@ -242,7 +307,7 @@ class GpuRenderer:
             raise RuntimeError("no graphics card available to OpenGL")
         self.program = self.ctx.program(vertex_shader=VERTEX_SHADER,
                                         fragment_shader=FRAGMENT_SHADER)
-        size = (540, 270)
+        size = (540, 240)
         samples = min(4, self.ctx.max_samples)  # real anti-aliasing
         self.target = self.ctx.framebuffer(
             self.ctx.renderbuffer(size, samples=samples),
@@ -250,35 +315,37 @@ class GpuRenderer:
         self.output = self.ctx.simple_framebuffer(size)
         self.meshes = {}
 
-    def mesh(self, quality):
-        if quality not in self.meshes:
+    def mesh(self, shape, quality):
+        if (shape, quality) not in self.meshes:
             values = array("f")
-            for corners, _ in torus(*QUALITY[quality]):
+            for corners, normals, _ in build_mesh(shape, quality):
                 for index in (0, 1, 2, 0, 2, 3):
-                    x, y, z = corners[index]
-                    ring = 1.5 / math.hypot(x, y)  # centre of the tube
-                    values.extend((x, y, z, (x - x * ring) / 0.6,
-                                   (y - y * ring) / 0.6, z / 0.6))
+                    values.extend((*corners[index], *normals[index]))
             buffer = self.ctx.buffer(values.tobytes())
-            self.meshes[quality] = self.ctx.vertex_array(
+            self.meshes[shape, quality] = self.ctx.vertex_array(
                 self.program, [(buffer, "3f 3f", "position", "normal")])
-        return self.meshes[quality]
+        return self.meshes[shape, quality]
 
-    def render(self, ax, ay, quality, style):
+    def render(self, ax, ay):
         ca, sa, cb, sb = math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay)
         # Column by column: turn around X, then around Y
         self.program["rotation"].value = (
             cb, 0.0, -sb, sb * sa, ca, cb * sa, sb * ca, -sa, cb * ca)
-        mesh = self.mesh(quality)
+        mesh = self.mesh(SETTINGS["shape"], SETTINGS["quality"])
+        style = SETTINGS["render"]
+        colour = tuple(c / 255 for c in MATERIALS[SETTINGS["material"]])
+        self.program["zoom"].value = SETTINGS["zoom"]
+        self.program["lamp"].value = light_vector(SETTINGS["light"])
+        self.program["shine"].value = float(SETTINGS["shine"])
         self.target.use()
         self.ctx.clear(0.043, 0.043, 0.043, depth=1.0)
         self.ctx.enable(self.gl.DEPTH_TEST)
         self.ctx.depth_func = "<="
-        green = (0.463, 0.725, 0.0)
+        flat = style in ("Wireframe", "Points")
         self.ctx.wireframe = style == "Wireframe"
-        self.program["flat_colour"].value = style == "Wireframe"
-        self.program["colour"].value = green
-        mesh.render()
+        self.program["flat_colour"].value = flat
+        self.program["colour"].value = colour
+        mesh.render(self.gl.POINTS if style == "Points" else self.gl.TRIANGLES)
         if style == "Shaded + edges":
             self.ctx.wireframe = True
             self.program["flat_colour"].value = True
@@ -286,7 +353,7 @@ class GpuRenderer:
             mesh.render()
         self.ctx.wireframe = False
         self.ctx.copy_framebuffer(self.output, self.target)
-        return Image.frombytes("RGB", (540, 270), self.output.read())
+        return Image.frombytes("RGB", (540, 240), self.output.read())
 
 
 _gpu = {"tried": False, "renderer": None}
@@ -304,12 +371,13 @@ def get_gpu_renderer():
 
 
 def build_3d_page(tab, model):
-    canvas = tk.Canvas(tab, width=540, height=270, bg="#0b0b0b",
+    canvas = tk.Canvas(tab, width=540, height=240, bg="#0b0b0b",
                        highlightthickness=1, highlightbackground=LINE,
                        cursor="fleur")
     canvas.pack(anchor="w")
     view = {"ax": 0.9, "ay": 0.0, "mouse": None, "time": time.perf_counter(),
-            "fps": 0.0, "fps_time": 0.0, "shown": None, "quality": None, "faces": []}
+            "fps": 0.0, "fps_time": 0.0, "shown": None, "key": None,
+            "faces": [], "shapes": [], "image": None}
 
     def press(event):
         view["mouse"] = (event.x, event.y)
@@ -320,24 +388,44 @@ def build_3d_page(tab, model):
         view["ax"] += (event.y - y) * 0.01
         press(event)
 
+    def zoom(step):
+        SETTINGS["zoom"] = round(max(0.5, min(1.6, SETTINGS["zoom"] + step)), 2)
+
     canvas.bind("<ButtonPress-1>", press)
     canvas.bind("<B1-Motion>", drag)
     canvas.bind("<ButtonRelease-1>", lambda _e: view.update(mouse=None))
+    canvas.bind("<MouseWheel>", lambda e: zoom(0.1 if e.delta > 0 else -0.1))
+    canvas.bind("<Button-4>", lambda _e: zoom(0.1))  # Linux wheel
+    canvas.bind("<Button-5>", lambda _e: zoom(-0.1))
 
     controls = tk.Frame(tab, bg=BG)
-    controls.pack(anchor="w", fill="x", pady=(10, 0))
-    for column, (title, key, values) in enumerate((
+    controls.pack(anchor="w", pady=(8, 0))
+    for i, (title, key, values) in enumerate((
+            ("Model", "shape", SHAPES), ("Material", "material", list(MATERIALS)),
+            ("Rendering", "render", RENDERS),
             ("Image preference", "quality", list(QUALITY)),
-            ("Rendering", "render", ["Shaded", "Shaded + edges", "Wireframe"]),
             ("Rotation speed", "speed", list(SPEEDS)))):
-        text(controls, title, color=GREY).grid(row=0, column=column, sticky="w")
-        dropdown(controls, values, SETTINGS[key],
-                 lambda v, k=key: SETTINGS.update({k: v}), 13).grid(
-                     row=1, column=column, padx=(0, 10), sticky="w")
-    toggle(tab, "Animate preview", SETTINGS["animate"],
-           lambda v: SETTINGS.update(animate=v)).pack(anchor="w", pady=12)
-    text(tab, "Drag the model to turn it. These settings change this "
-         "preview only.", 10, GREY).pack(anchor="w")
+        cell = tk.Frame(controls, bg=BG)
+        cell.grid(row=i // 3, column=i % 3, padx=(0, 10), sticky="w")
+        text(cell, title, 10, GREY).pack(anchor="w")
+        dropdown(cell, values, SETTINGS[key],
+                 lambda v, k=key: SETTINGS.update({k: v}), 13).pack(anchor="w")
+    toggle(controls, "Animate", SETTINGS["animate"],
+           lambda v: SETTINGS.update(animate=v)).grid(row=1, column=2, sticky="sw")
+
+    lamps = tk.Frame(tab, bg=BG)
+    lamps.pack(anchor="w", pady=4)
+    for column, (title, key, low, high) in enumerate((
+            ("Light angle", "light", -180, 180), ("Highlight focus", "shine", 4, 80))):
+        cell = tk.Frame(lamps, bg=BG)
+        cell.grid(row=0, column=column, padx=(0, 20))
+        text(cell, title, 10, GREY).pack(anchor="w")
+        scale = tk.Scale(cell, from_=low, to=high, orient="horizontal",
+                         length=250, bg=BG, fg=WHITE, troughcolor=LINE,
+                         highlightthickness=0, bd=0,
+                         command=lambda v, k=key: SETTINGS.update({k: int(float(v))}))
+        scale.set(SETTINGS[key])
+        scale.pack()
 
     def rotate(point):
         x, y, z = point
@@ -347,7 +435,6 @@ def build_3d_page(tab, model):
         return x * cb + z * sb, y, z * cb - x * sb
 
     renderer = {"gpu": get_gpu_renderer()}
-    text(tab, f"GPU: Nswift {model} (simulated)", 11, GREEN, True).pack(anchor="w")
 
     def overlay():
         now = time.perf_counter()
@@ -359,48 +446,86 @@ def build_3d_page(tab, model):
         canvas.create_text(10, 10, anchor="nw", fill=WHITE, font=font(10, True),
                            text=f"{view['fps']:.0f} FPS (simulated)  |  "
                                 f"{len(view['faces'])} polygons")
+        canvas.create_text(10, 232, anchor="sw", fill=GREY, font=font(9),
+                           text="Drag to turn, scroll to zoom")
 
     def draw():
-        if view["quality"] != SETTINGS["quality"]:
-            view["quality"] = SETTINGS["quality"]
-            view["faces"] = torus(*QUALITY[view["quality"]])
+        key = (SETTINGS["shape"], SETTINGS["quality"])
+        if view["key"] != key:
+            view["key"], view["faces"] = key, build_mesh(*key)
         if renderer["gpu"]:
             try:
-                image = renderer["gpu"].render(
-                    view["ax"], view["ay"], SETTINGS["quality"], SETTINGS["render"])
-                view["photo"] = ImageTk.PhotoImage(image, master=canvas)
+                view["image"] = renderer["gpu"].render(view["ax"], view["ay"])
+                view["photo"] = ImageTk.PhotoImage(view["image"], master=canvas)
                 canvas.delete("all")
                 canvas.create_image(1, 1, anchor="nw", image=view["photo"])
                 overlay()
                 return
             except Exception as error:
-                renderer["gpu"] = None
+                renderer["gpu"], view["image"] = None, None
                 print(f"Nswift preview switched to CPU drawing: {error}")
-        wire = SETTINGS["render"] == "Wireframe"
+        style, size = SETTINGS["render"], SETTINGS["zoom"]
+        base = MATERIALS[SETTINGS["material"]]
+        lamp = unit(*light_vector(SETTINGS["light"]))
         visible = []
-        for corners, normal in view["faces"]:
+        for corners, _, normal in view["faces"]:
             points = [rotate(c) for c in corners]
-            nx, ny, nz = rotate(normal)
-            light = max(0.0, -0.4 * nx - 0.5 * ny + 0.77 * nz)
-            visible.append((sum(q[2] for q in points), points, light, nz))
+            light = max(0.0, sum(a * b for a, b in zip(rotate(normal), lamp)))
+            visible.append((sum(q[2] for q in points), points, light))
         visible.sort(key=lambda face: face[0])  # far faces are drawn first
 
         canvas.delete("all")
-        for _, points, light, nz in visible:
+        view["shapes"] = []
+        for _, points, light in visible:
             screen = []
             for x, y, z in points:
-                scale = 330 / (5.5 - z)  # perspective: near looks bigger
-                screen += (270 + x * scale, 135 + y * scale)
-            if wire:
-                canvas.create_polygon(screen, fill="", outline=GREEN)
-                continue
+                scale = 300 * size / (5.5 - z * size)  # near looks bigger
+                screen += (270 + x * scale, 120 + y * scale)
             shade = 0.18 + 0.82 * light
-            shine = int(140 * light ** 12)
+            shine = int(140 * light ** (SETTINGS["shine"] / 2))
             colour = "#%02x%02x%02x" % tuple(
-                min(255, int(c * shade) + shine) for c in (118, 185, 0))
-            edge = "#1a1a1a" if SETTINGS["render"] == "Shaded + edges" else colour
-            canvas.create_polygon(screen, fill=colour, outline=edge)
+                min(255, int(c * shade) + shine) for c in base)
+            fill, edge = colour, colour
+            if style == "Shaded + edges":
+                edge = "#1a1a1a"
+            elif style == "Wireframe":
+                fill, edge = "", "#%02x%02x%02x" % base
+            if style == "Points":
+                x, y = screen[0], screen[1]
+                canvas.create_rectangle(x, y, x + 2, y + 2, fill=colour, outline="")
+                view["shapes"].append(([x, y, x + 2, y, x + 2, y + 2], colour, colour))
+            else:
+                canvas.create_polygon(screen, fill=fill, outline=edge)
+                view["shapes"].append((screen, fill, edge))
         overlay()
+
+    def reset_view():
+        view.update(ax=0.9, ay=0.0)
+        SETTINGS["zoom"] = 1.0
+
+    def screenshot():
+        image = view["image"]
+        if image is None:  # CPU mode: redraw the same shapes into a picture
+            image = Image.new("RGB", (540, 240), "#0b0b0b")
+            pen = ImageDraw.Draw(image)
+            for screen, fill, edge in view["shapes"]:
+                pen.polygon(screen, fill=fill or None, outline=edge)
+        image = image.copy()  # keep the frame that was on screen
+        path = filedialog.asksaveasfilename(
+            parent=tab, defaultextension=".png", filetypes=[("PNG", "*.png")])
+        if path:
+            try:
+                image.save(path, "PNG")
+                note.configure(text="Screenshot saved.")
+            except OSError as error:
+                note.configure(text=f"Could not save: {error}")
+
+    actions = tk.Frame(tab, bg=BG)
+    actions.pack(anchor="w")
+    button(actions, "Reset view", reset_view, False).pack(side="left")
+    button(actions, "Save screenshot", screenshot, False).pack(side="left", padx=8)
+    note = text(actions, "", 10, GREY)
+    note.pack(side="left")
 
     def animate():
         if not canvas.winfo_exists():
@@ -421,19 +546,104 @@ def build_3d_page(tab, model):
 # ============================================================
 # CONTROL PANEL (readings are simulated)
 # ============================================================
-def build_control_panel(page, series, model, on_back):
+DEFAULTS = {**SETTINGS, "core": 0, "memory": 0, "power": 100,
+            "curve": [30, 35, 55, 80, 100]}  # fan % at CURVE_TEMPS
+CURVE_TEMPS = (30, 45, 60, 75, 90)
+_saved = {"profiles": {}, "scores": []}
+
+
+def settings_file():
+    return os.path.join(os.path.dirname(STATE_FILE), "nswift_settings.json")
+
+
+def clean_settings(data):
+    """Keep only saved values that are safe to use."""
+    result = json.loads(json.dumps(DEFAULTS))
+    limits = {"fan": (20, 100), "core": (-200, 300), "memory": (-500, 1500),
+              "power": (50, 120), "light": (-180, 180), "shine": (4, 80),
+              "zoom": (0.5, 1.6)}
+    choices = {"mode": MODES, "quality": QUALITY, "speed": SPEEDS,
+               "shape": SHAPES, "material": MATERIALS,
+               "render": RENDERS}
+    for key, value in (data.items() if isinstance(data, dict) else ()):
+        if key not in result or type(value) is not type(result[key]):
+            continue
+        if key in limits:
+            value = max(limits[key][0], min(value, limits[key][1]))
+        if key in choices and value not in choices[key]:
+            continue
+        if key == "curve" and not (len(value) == 5 and all(
+                type(v) is int and 20 <= v <= 100 for v in value)):
+            continue
+        result[key] = value
+    return result
+
+
+def load_settings():
+    try:
+        with open(settings_file(), encoding="utf-8") as file:
+            data = json.load(file)
+        SETTINGS.update(clean_settings(data["current"]))
+        _saved["profiles"] = dict(data["profiles"])
+        _saved["scores"] = [int(s) for s in data["scores"]][-5:]
+    except (OSError, ValueError, KeyError, TypeError):
+        SETTINGS.update(clean_settings(SETTINGS))
+
+
+def save_settings():
+    try:
+        os.makedirs(os.path.dirname(settings_file()), exist_ok=True)
+        with open(settings_file(), "w", encoding="utf-8") as file:
+            json.dump({"current": SETTINGS, **_saved}, file)
+    except OSError as error:
+        print(f"Nswift could not save settings: {error}")
+
+
+def curve_fan(temp):
+    points = list(zip(CURVE_TEMPS, SETTINGS["curve"]))
+    for (t1, f1), (t2, f2) in zip(points, points[1:]):
+        if temp <= t2:
+            return round(f1 + (f2 - f1) * max(0, temp - t1) / (t2 - t1))
+    return points[-1][1]
+
+
+def slider(parent, title, key, low, high):
+    text(parent, title, color=GREY).pack(anchor="w", pady=(8, 0))
+    scale = tk.Scale(parent, from_=low, to=high, orient="horizontal", length=420,
+                     bg=BG, fg=WHITE, troughcolor=LINE, activebackground=GREEN,
+                     highlightthickness=0, bd=0,
+                     command=lambda v: SETTINGS.update({key: int(float(v))}))
+    scale.set(SETTINGS[key])
+    scale.pack(anchor="w")
+
+
+def build_control_panel(page, series, model, on_back, start="Performance"):
+    load_settings()
     details = gpu_details(model)
+    try:
+        boost = int(details["Boost clock (MHz)"])
+    except (TypeError, ValueError):
+        boost = 2500
+    try:
+        vram = int(details["Memory"].split()[0])
+    except (ValueError, IndexError):
+        vram = 12
+
     header = tk.Frame(page, bg=SIDE)
     header.place(x=0, y=0, relwidth=1, height=52)
     tk.Frame(header, bg=GREEN, width=6).pack(side="left", fill="y")
     text(header, "NSWIFT Control Panel", 15, bold=True).pack(side="left", padx=14)
-    button(header, "✕", on_back, False).pack(side="right", padx=8)
-    text(header, f"Nswift {model}", 10, GREY).pack(side="right", padx=8)
 
+    def close():
+        save_settings()
+        on_back()
+
+    button(header, "✕", close, False).pack(side="right", padx=8)
+    text(header, f"Nswift {model}", 10, GREY).pack(side="right", padx=8)
     sidebar = tk.Frame(page, bg=SIDE)
     sidebar.place(x=0, y=52, width=190, relheight=1, height=-52)
     body = tk.Frame(page, bg=BG)
-    body.place(x=210, y=68, width=565, height=515)
+    body.place(x=210, y=64, width=570, height=525)
     tabs, links = {}, {}
 
     def show(name):
@@ -443,40 +653,82 @@ def build_control_panel(page, series, model, on_back):
         tabs[name].pack(fill="both", expand=True)
         links[name].configure(bg=CARD, fg=GREEN)
 
-    for group, names in (("MONITOR", ("Performance", "System info")),
-                         ("SETTINGS", ("3D settings", "Power and cooling", "Display")),
-                         ("SUPPORT", ("Drivers",))):
-        text(sidebar, group, 9, GREY, True).pack(anchor="w", padx=16, pady=(16, 4))
+    for group, names in (
+            ("Monitor", ("Performance", "Benchmark", "System info")),
+            ("Tune", ("Overclocking", "Fan curve", "Power and cooling",
+                      "3D settings", "Display")),
+            ("Manage", ("Profiles", "Drivers"))):
+        text(sidebar, group, 9, GREY, True).pack(anchor="w", padx=16, pady=(8, 2))
         for name in names:
             tabs[name] = tk.Frame(body, bg=BG)
-            text(tabs[name], name, 18, bold=True).pack(anchor="w", pady=(0, 12))
+            text(tabs[name], name, 18, bold=True).pack(anchor="w", pady=(0, 10))
             links[name] = tk.Label(sidebar, text=name, anchor="w", bg=SIDE,
                                    fg=GREY, font=font(11, True), padx=22,
-                                   pady=8, cursor="hand2")
+                                   pady=5, cursor="hand2")
             links[name].pack(fill="x")
             links[name].bind("<Button-1>", lambda _e, n=name: show(n))
 
-    # Performance: live tiles and graph
-    grid = tk.Frame(tabs["Performance"], bg=BG)
-    grid.pack(fill="x")
-    tiles = []
-    for i, name in enumerate(("GPU load", "Temperature", "Core clock", "Fan speed")):
-        tile = tk.Frame(grid, bg=CARD, padx=14, pady=10)
-        tile.grid(row=i // 2, column=i % 2, padx=(0, 10), pady=(0, 10), sticky="w")
+    # Performance: six live tiles, selectable graph, pause and export
+    perf = tabs["Performance"]
+    grid = tk.Frame(perf, bg=BG)
+    grid.pack(anchor="w")
+    names = ("GPU load", "Temperature", "Core clock", "Fan speed",
+             "Power draw", "Video memory")
+    tiles, log = [], []
+    for i, name in enumerate(names):
+        tile = tk.Frame(grid, bg=CARD, padx=12, pady=8)
+        tile.grid(row=i // 3, column=i % 3, padx=(0, 8), pady=(0, 8))
         text(tile, name, 10, GREY).pack(anchor="w")
-        value = text(tile, "--", 19, bold=True)
+        value = text(tile, "--", 16, bold=True, width=11, anchor="w")
         value.pack(anchor="w")
-        bar = meter(tile, 235, 5)
-        bar.pack(pady=(6, 0))
+        bar = meter(tile, 150, 5)
+        bar.pack(pady=(4, 0))
         tiles.append((value, bar))
-    text(tabs["Performance"], "GPU load, last 60 seconds (simulated)",
-         10, GREY).pack(anchor="w", pady=(6, 4))
-    graph = tk.Canvas(tabs["Performance"], width=540, height=170, bg=CARD,
-                      highlightthickness=0)
-    graph.pack(anchor="w")
-    history = []
+    tools = tk.Frame(perf, bg=BG)
+    tools.pack(anchor="w", pady=6)
+    metric = dropdown(tools, names, "GPU load", width=13)
+    metric.pack(side="left")
+    paused = {"on": False}
+    toggle(tools, "Pause", False, lambda v: paused.update(on=v)).pack(
+        side="left", padx=14)
+    status = text(perf, "", 10, GREY)
 
-    # System info: specification table that scrolls with the mouse wheel
+    def export():
+        path = filedialog.asksaveasfilename(
+            parent=page, defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as file:
+                csv.writer(file).writerows([names, *log])
+            status.configure(text="Log saved.")
+        except OSError as error:
+            status.configure(text=f"Could not save the log: {error}")
+
+    button(tools, "Export log", export, False).pack(side="left")
+    graph = tk.Canvas(perf, width=540, height=150, bg=CARD, highlightthickness=0)
+    graph.pack(anchor="w")
+    status.pack(anchor="w", pady=6)
+
+    # Benchmark: 10 second simulated stress test
+    bench = tabs["Benchmark"]
+    stress = {"left": 0}
+    outcome = text(bench, "Runs a 10 second simulated stress test.", color=GREY)
+    outcome.pack(anchor="w")
+    progress = meter(bench, 420, 10)
+    progress.pack(anchor="w", pady=10)
+    button(bench, "Start benchmark",
+           lambda: stress["left"] or stress.update(left=10)).pack(anchor="w")
+    scores = text(bench, "", justify="left")
+    scores.pack(anchor="w", pady=18)
+
+    def list_scores():
+        scores.configure(text="Recent scores\n" + ("\n".join(
+            f"{s:,}" for s in reversed(_saved["scores"])) or "No runs yet"))
+
+    list_scores()
+
+    # System info
     specs = tk.Text(tabs["System info"], bg=CARD, fg=WHITE, font=font(),
                     relief="flat", height=17, width=64, padx=14, pady=10,
                     tabs=(200,), wrap="word")
@@ -495,25 +747,68 @@ def build_control_panel(page, series, model, on_back):
     button(tabs["System info"], "Copy details", copy_specs, False).pack(
         anchor="w", pady=10)
 
+    def rebuild(tab):
+        save_settings()
+        for child in page.winfo_children():
+            child.destroy()
+        build_control_panel(page, series, model, on_back, tab)
+
+    # Overclocking
+    tune = tabs["Overclocking"]
+    slider(tune, "Core clock offset (MHz)", "core", -200, 300)
+    slider(tune, "Memory clock offset (MHz)", "memory", -500, 1500)
+    slider(tune, "Power limit (%)", "power", 50, 120)
+    text(tune, "Higher values raise speed, heat and power (simulated).",
+         10, GREY).pack(anchor="w", pady=10)
+
+    def reset():
+        SETTINGS.update(core=0, memory=0, power=100)
+        rebuild("Overclocking")
+
+    button(tune, "Reset to default", reset, False).pack(anchor="w")
+
+    # Fan curve: drag the points up or down
+    fans = tabs["Fan curve"]
+    text(fans, "Drag a point. Used when automatic fan control is on.",
+         color=GREY).pack(anchor="w", pady=(0, 8))
+    plot = tk.Canvas(fans, width=520, height=300, bg=CARD,
+                     highlightthickness=0, cursor="hand2")
+    plot.pack(anchor="w")
+
+    def draw_curve():
+        plot.delete("all")
+        points = [(50 + i * 105, 270 - f * 2.4)
+                  for i, f in enumerate(SETTINGS["curve"])]
+        plot.create_line(*points, fill=GREEN, width=2)
+        for (x, y), temp, fan in zip(points, CURVE_TEMPS, SETTINGS["curve"]):
+            plot.create_oval(x - 7, y - 7, x + 7, y + 7, fill=WHITE, outline="")
+            plot.create_text(x, y - 18, text=f"{fan}%", fill=WHITE)
+            plot.create_text(x, 286, text=f"{temp} °C", fill=GREY)
+
+    def drag(event):
+        i = max(0, min(4, round((event.x - 50) / 105)))
+        curve = list(SETTINGS["curve"])
+        curve[i] = max(20, min(100, round((270 - event.y) / 2.4)))
+        # keep the curve rising from left to right
+        curve[:i] = [min(v, curve[i]) for v in curve[:i]]
+        curve[i:] = [max(v, curve[i]) for v in curve[i:]]
+        SETTINGS["curve"] = curve
+        draw_curve()
+
+    plot.bind("<Button-1>", drag)
+    plot.bind("<B1-Motion>", drag)
+    draw_curve()
+
     build_3d_page(tabs["3D settings"], model)
 
-    # Power and cooling
     power = tabs["Power and cooling"]
     text(power, "Power mode", color=GREY).pack(anchor="w")
     dropdown(power, list(MODES), SETTINGS["mode"],
              lambda v: SETTINGS.update(mode=v)).pack(anchor="w", pady=(4, 20))
-    toggle(power, "Automatic fan control", SETTINGS["auto_fan"],
+    toggle(power, "Automatic fan control (uses fan curve)", SETTINGS["auto_fan"],
            lambda v: SETTINGS.update(auto_fan=v)).pack(anchor="w")
-    text(power, "Manual fan speed % (used when automatic is off)",
-         color=GREY).pack(anchor="w", pady=(20, 0))
-    slider = tk.Scale(power, from_=20, to=100, orient="horizontal", length=420,
-                      bg=BG, fg=WHITE, troughcolor=LINE, activebackground=GREEN,
-                      highlightthickness=0, bd=0,
-                      command=lambda v: SETTINGS.update(fan=int(float(v))))
-    slider.set(SETTINGS["fan"])
-    slider.pack(anchor="w")
+    slider(power, "Manual fan speed (%)", "fan", 20, 100)
 
-    # Display
     display = tabs["Display"]
     for title, key, values in (
             ("Resolution", "resolution",
@@ -526,7 +821,44 @@ def build_control_panel(page, series, model, on_back):
     toggle(display, "Vertical sync", SETTINGS["vsync"],
            lambda v: SETTINGS.update(vsync=v)).pack(anchor="w")
 
-    # Drivers
+    # Profiles
+    profiles = tabs["Profiles"]
+    text(profiles, "Profile name", color=GREY).pack(anchor="w")
+    entry = tk.Entry(profiles, bg=CARD, fg=WHITE, insertbackground=WHITE,
+                     relief="flat", font=font(12), width=30)
+    entry.pack(anchor="w", pady=6, ipady=4)
+    listing = tk.Listbox(profiles, bg=CARD, fg=WHITE, selectbackground=GREEN,
+                         relief="flat", font=font(), width=40, height=9)
+    for name in sorted(_saved["profiles"]):
+        listing.insert("end", name)
+
+    def chosen():
+        picked = listing.curselection()
+        return listing.get(picked[0]) if picked else None
+
+    def save_profile():
+        name = entry.get().strip()[:30]
+        if name:
+            _saved["profiles"][name] = dict(SETTINGS)
+            rebuild("Profiles")
+
+    def apply_profile():
+        if chosen():
+            SETTINGS.update(clean_settings(_saved["profiles"][chosen()]))
+            rebuild("Profiles")
+
+    def delete_profile():
+        if chosen():
+            del _saved["profiles"][chosen()]
+            rebuild("Profiles")
+
+    button(profiles, "Save profile", save_profile).pack(anchor="w")
+    listing.pack(anchor="w", pady=12)
+    row = tk.Frame(profiles, bg=BG)
+    row.pack(anchor="w")
+    button(row, "Apply profile", apply_profile).pack(side="left")
+    button(row, "Delete profile", delete_profile, False).pack(side="left", padx=8)
+
     drivers = tabs["Drivers"]
     text(drivers, "Nswift Driver 1.0.0 (simulated)", 13, bold=True).pack(anchor="w")
     result = text(drivers, "Installation simulation completed", color=GREY)
@@ -539,37 +871,70 @@ def build_control_panel(page, series, model, on_back):
 
     button(drivers, "Check for updates", check_updates).pack(anchor="w")
 
+    heat = {"temp": float(MODES[SETTINGS["mode"]][1])}
+
     def update():
-        if not page.winfo_exists():
+        if not graph.winfo_exists():  # panel closed or rebuilt
             return
-        load, temp, factor, fan = MODES[SETTINGS["mode"]]
+        load, base_temp, factor, base_fan = MODES[SETTINGS["mode"]]
+        load = 99 if stress["left"] else load + random.randint(-6, 6)
+        limit = SETTINGS["power"] / 100
+        clock = int(boost * factor * min(1, 0.4 + 0.6 * limit)
+                    + SETTINGS["core"]) + random.randint(-30, 30)
+        fan = (curve_fan(heat["temp"]) if SETTINGS["auto_fan"]
+               else SETTINGS["fan"])
+        target = (base_temp + (15 if stress["left"] else 0)
+                  + SETTINGS["core"] / 30 + SETTINGS["memory"] / 300
+                  + (limit - 1) * 30 - (fan - base_fan) * 0.2)
+        heat["temp"] += (target - heat["temp"]) * 0.25
+        temp = round(heat["temp"])
         try:
-            boost = int(details["Boost clock (MHz)"])
+            rated = int(details["Power (W)"])
         except (TypeError, ValueError):
-            boost = 2500
-        load += random.randint(-6, 6)
-        temp += random.randint(-2, 2)
-        clock = int(boost * factor) + random.randint(-40, 40)
-        if not SETTINGS["auto_fan"]:
-            temp -= round((SETTINGS["fan"] - fan) * 0.2)
-            fan = SETTINGS["fan"]
+            rated = 250
+        watts = round(rated * limit * (0.2 + 0.8 * load / 100))
+        used = round(vram * (0.15 + 0.6 * load / 100), 1)
         readings = ((f"{load}%", load), (f"{temp} °C", temp),
-                    (f"{clock} MHz", clock * 100 / boost), (f"{fan}%", fan))
+                    (f"{clock} MHz", clock * 100 / boost), (f"{fan}%", fan),
+                    (f"{watts} W", watts * 100 / (rated * 1.2)),
+                    (f"{used}/{vram} GB", used * 100 / vram))
         for (value, bar), (words, percent) in zip(tiles, readings):
             value.configure(text=words)
             bar.set(percent)
-        history.append(load)
-        del history[:-60]
-        graph.delete("all")
-        for y in (42, 85, 127):
-            graph.create_line(0, y, 540, y, fill=LINE)
-        if len(history) > 1:
-            points = [c for i, v in enumerate(history)
-                      for c in (i * 540 / 59, 170 - v * 1.7)]
-            graph.create_line(*points, fill=GREEN, width=2)
+        if stress["left"]:
+            stress["left"] -= 1
+            progress.set((10 - stress["left"]) * 10)
+            outcome.configure(text=f"Testing... {stress['left']} s left")
+            if not stress["left"]:
+                score = int(GPU_FPS.get(model, DEFAULT_FPS) * 50 * clock / boost
+                            * (1 + SETTINGS["memory"] / 20000))
+                _saved["scores"] = (_saved["scores"] + [score])[-5:]
+                outcome.configure(text=f"Score: {score:,}")
+                list_scores()
+                save_settings()
+        if not paused["on"]:
+            log.append([words for words, _ in readings])
+            del log[:-600]
+            index = names.index(metric.variable.get())
+            history = [float(r[index].split()[0].split("/")[0].rstrip("%"))
+                       for r in log[-60:]]
+            top = max(100, max(history) * 1.15)
+            graph.delete("all")
+            for y in (37, 75, 112):
+                graph.create_line(0, y, 540, y, fill=LINE)
+            if len(history) > 1:
+                graph.create_line(*[c for i, v in enumerate(history) for c in
+                                    (i * 540 / 59, 150 - v * 150 / top)],
+                                  fill=GREEN, width=2)
+            status.configure(
+                fg="#ff5c5c" if temp >= 85 else GREY,
+                text=(f"Too hot: {temp} °C. Raise the fan speed." if temp >= 85
+                      else f"Last 60 s: lowest {min(history):g}, average "
+                           f"{sum(history) / len(history):.0f}, "
+                           f"highest {max(history):g}"))
         page.after(1000, update)
 
-    show("Performance")
+    show(start)
     update()
 
 
