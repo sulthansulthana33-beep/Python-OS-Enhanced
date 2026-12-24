@@ -569,10 +569,11 @@ def open_local_ai():
                     set_status(f"Ready · {model}")
                 on_ui(received)
             except Exception as exc:
+                error_text = str(exc)
                 def failed():
                     if messages and messages[-1].get("role") == "user":
                         messages.pop()
-                    add_message("Couldn't get a response", str(exc), "error")
+                    add_message("Couldn't get a response",error_text, "error")
                     set_status("Check that Ollama is running and this model is installed.")
                 on_ui(failed)
             finally:
