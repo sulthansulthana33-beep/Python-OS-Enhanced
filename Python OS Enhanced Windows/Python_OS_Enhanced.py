@@ -569,11 +569,10 @@ def open_local_ai():
                     set_status(f"Ready · {model}")
                 on_ui(received)
             except Exception as exc:
-                error_text = str(exc)
                 def failed():
                     if messages and messages[-1].get("role") == "user":
                         messages.pop()
-                    add_message("Couldn't get a response",error_text, "error")
+                    add_message("Couldn't get a response", str(exc), "error")
                     set_status("Check that Ollama is running and this model is installed.")
                 on_ui(failed)
             finally:
@@ -853,19 +852,17 @@ def open_start_menu(search_first=False):
                 "relief": "flat", "bd": 0, "width": 14, "height": 2,
                 "cursor": "hand2", "wraplength": 130,
             }
-            if name == "Calculator":
-                options.update(image=calculator_menu_image, compound="top", height=4)
-            elif name == "Paint":
-                options.update(image=paint_menu_image, compound="top", height=4)
+            options.update(image=shell_icon(name, 28), compound="top",
+                           width=110, height=58, wraplength=110)
             button = tk.Button(app_grid, **options)
-            button.grid(row=index // 3, column=index % 3, sticky="nsew", padx=5, pady=5)
-        for column in range(3):
+            button.grid(row=index // 4, column=index % 4, sticky="nsew", padx=5, pady=5)
+        for column in range(4):
             app_grid.columnconfigure(column, weight=1)
-        for row in range(max(1, (len(matches) + 2) // 3)):
+        for row in range(max(1, (len(matches) + 3) // 4)):
             app_grid.rowconfigure(row, weight=1)
         if not matches:
             tk.Label(app_grid, text="No matching apps", bg=UI["surface"],
-                     fg=UI["muted"]).grid(row=0, column=0, columnspan=3, pady=24)
+                     fg=UI["muted"]).grid(row=0, column=0, columnspan=4, pady=24)
 
     def clear_placeholder(_event=None):
         if search.get() == placeholder:
@@ -1011,8 +1008,8 @@ def toggle_system_panel(kind):
                  bg=UI["surface"], fg=UI["text"]).pack(anchor="w", padx=20, pady=(6, 14))
         separator = tk.Frame(body, bg=UI["border"], height=1)
         separator.pack(fill="x", padx=20, pady=8)
-        tk.Label(body, text="You're all caught up", font=("Segoe UI", 12, "bold"),
-                 bg=UI["surface"], fg=UI["text"]).pack(pady=(22, 5))
+        tk.Label(body, text="\n\n".join(NOTIFICATIONS[:3]) or "You're all caught up", wraplength=300, font=("Segoe UI", 9),
+                 bg=UI["surface"], fg=UI["text"]).pack(pady=(8, 5))
         tk.Label(body, text="New app alerts will appear here.", font=("Segoe UI", 9),
                  bg=UI["surface"], fg=UI["muted"]).pack()
         ttk.Button(body, text="Open Settings", command=lambda: (close_system_panel(), open_settings())).pack(pady=20)
@@ -4285,6 +4282,7 @@ def desktop_login_screen(startup=False):
     card = tk.Frame(panel, bg=UI["surface"], padx=34, pady=28,
                     highlightthickness=1, highlightbackground=UI["border"])
     card.place(relx=0.5, rely=0.48, anchor="center")
+    add_logo(card, UI["surface"])
     tk.Label(card, text="Tkinter OS", font=("Segoe UI", 24, "bold"),
              bg=UI["surface"], fg=UI["text"]).pack(pady=(0, 3))
     tk.Label(card, text="Sign in to unlock this app's desktop",
@@ -4471,6 +4469,9 @@ def show_context_menu(event=None):
     menu.configure(bg=UI["surface"], fg=UI["text"], activebackground="#e7efff",
                    activeforeground=UI["accent"], borderwidth=0, relief="flat")
     menu.add_command(label="Refresh", command=lambda: (root.update_idletasks(), queue_wallpaper_resize()))
+    menu.add_separator()
+    menu.add_command(label="Arrange icons", command=arrange_icons)
+    menu.add_command(label="Large / small icons", command=toggle_icon_size)
     menu.add_separator()
     menu.add_command(label="Display settings", command=open_settings)
     menu.add_command(label="File Explorer", command=open_file_explorer)
@@ -5161,6 +5162,240 @@ for tag, item, label_item, action in (
     canvas.tag_bind(tag, "<Double-Button-1>",
                     lambda _event, launch=action: launch())
 
+# --- Icons, logos and desktop shell ---
+# Built-in icons ship in the "icons" folder. A file that was changed or swapped
+# no longer matches its fingerprint and is ignored. Developers: after editing an
+# icon, run lock_icons.py to update the fingerprints.
+ICON_DIRECTORY = os.path.join(PROJECT_DIRECTORY, "icons")
+ICON_HASHES = {
+    "amazon": "7c4713e44582f25929c51abd4ae2ec4e1812300b390d180a4680868ca1894c2d",
+    "app_store": "58e1a7b98c83c900b619fcaa5c5b5aa3f38b104bbf553621b7a99514e7bb3f10",
+    "browser": "0adda952753c4d2581a70bd4e697e4c254106ff29985f86affe5435aa01e877b",
+    "calculator": "c7001b3ce602e328d158913b2a0290748774dcd9962bcd529cae00833af4a193",
+    "file_explorer": "10763c04018f30608439d3fa35f14a450a6e748692ad4eea0939236f1df9ef57",
+    "local_ai_assistant": "68bf6207378c5b5352f2ddaee41466f5e240be3e993ada4397c54c2aadd697ba",
+    "logo": "803dddb7e1484e73f42d1581df08700654eb034724bc2c3616101712b041ddfa",
+    "music_player": "cc421520e9d860d38d3172dcdbd2e3bab159d98d69fd4f33138de2eb5b8554c2",
+    "notepad": "ce8ba1bb60afe9e0693801d62cdff8ff09498b64490b69129291d370530a39ce",
+    "nswift_control_panel": "48d42c2adedd9b838389cce7b655482e622ac99005c1f878c03e8621d1a21c33",
+    "nswift_gpu_driver_installer": "2c8671ffd9b02a64f4c9952cb029ec466e20f16002953b74153778d370a75d8a",
+    "paint": "e5a22105c2c02c2eae4359b3902cc38aea1be475acc56ed0e0ca289177934304",
+    "power_options": "f6a47b009c7849b2bb32e0ee005ca6e43b20591781b8a453dbad05b6f870fcee",
+    "project_shell": "16f519f08f380f2db468f13e7f5ed4b84918364134154ec1b82e25af0a3aa8e9",
+    "security_center": "0f2ceb1ecacbf2a3e8ab2ab3697f264d8ca4ad7a724dd0de59d6eb308744eb2d",
+    "settings": "9f028aea53af7182adc231d952adaa24dafccd34c6b80a915afc3223f69a5210",
+    "snake_game": "f916f52429714a0fd00770ce1fe69b5f2e5f6c7d48245c6773757a40d0e7bda7",
+    "start": "67ffa7db2bf6cef7ab7930387bdc49781abec7f2eb947fa7bfa0ae199923c206",
+    "system_info": "17de141cb269913d5a29eafecf48e21bcaae32dfb7567775ca174fd212b6d469",
+    "task_manager": "67c958f36a25fd4827333b3649fae3f01e9e15a15fe9257a412dbfd5e3e7678b",
+}
+LAYOUT_PATH = os.path.join(APP_DATA_DIRECTORY, "desktop_layout.json")
+ICON_CACHE = {}
+NOTIFICATIONS = []
+
+DESKTOP_APPS = [
+    ("File Explorer", open_file_explorer), ("Browser", open_browser),
+    ("App Store", open_app_store), ("Music Player", open_music_player),
+    ("Local AI Assistant", open_local_ai), ("Calculator", open_calculator),
+    ("Notepad", open_notepad), ("Paint", open_paint), ("Snake Game", open_snake),
+    ("Task Manager", open_task_manager), ("Project Shell", open_cmd),
+    ("System Info", open_pyinfo32), ("Settings", open_settings),
+    ("Security Center", open_security_center), ("Amazon", login_screen),
+    ("Power Options", shutdown_mgr),
+]
+
+def icon_key(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+def find_icon(key):
+    path = os.path.join(ICON_DIRECTORY, key + ".png")
+    try:
+        with open(path, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() == ICON_HASHES.get(key):
+                return path
+    except OSError:
+        pass
+    return None
+
+def shell_icon(name, size):
+    """The built-in icon, or a letter tile if it is missing or altered."""
+    if (name, size) in ICON_CACHE:
+        return ICON_CACHE[name, size]
+    picture = Image.new("RGBA", (size, size))
+    path = find_icon(icon_key(name))
+    try:
+        if not path:
+            raise OSError("no built-in icon")
+        with Image.open(path) as source:
+            art = source.convert("RGBA")
+        art.thumbnail((size, size), Image.Resampling.LANCZOS)
+        picture.paste(art, ((size - art.width) // 2, (size - art.height) // 2))
+    except (OSError, ValueError):
+        from PIL import ImageDraw, ImageFont
+        colors = ("#0078d4", "#107c10", "#8764b8", "#ca5010", "#038387", "#c239b3")
+        draw = ImageDraw.Draw(picture)
+        draw.rounded_rectangle((0, 0, size - 1, size - 1), size // 5,
+                               fill=colors[sum(map(ord, name)) % len(colors)])
+        try:
+            font = ImageFont.truetype("segoeuib.ttf", size // 2)
+        except OSError:
+            font = ImageFont.load_default()
+        draw.text((size / 2, size / 2), name[:1], fill="white", font=font, anchor="mm")
+    ICON_CACHE[name, size] = ImageTk.PhotoImage(picture)
+    return ICON_CACHE[name, size]
+
+def add_logo(parent, background, before=None):
+    if find_icon("logo"):
+        label = tk.Label(parent, image=shell_icon("logo", 96), bg=background)
+        label.pack(pady=(0, 8), **({"before": before} if before else {}))
+
+def load_layout():
+    try:
+        with open(LAYOUT_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+desktop_layout = load_layout()
+
+def save_layout():
+    try:
+        atomic_write_json(LAYOUT_PATH, desktop_layout, indent=2)
+    except OSError:
+        pass
+
+def draw_desktop_icons():
+    canvas.delete("desktop-icon", "desktop-label")
+    size = 64 if desktop_layout.get("large") else 48
+    step = size + 52
+    rows = max(1, (root.winfo_screenheight() - 90) // step)
+    positions = desktop_layout.get("positions", {})
+    for index, (name, action) in enumerate(DESKTOP_APPS):
+        tag = "app_" + icon_key(name)
+        x, y = 60 + (index // rows) * 110, 45 + (index % rows) * step
+        saved = positions.get(tag)
+        if isinstance(saved, list) and len(saved) == 2:
+            x, y = saved
+        tags = ("desktop-icon", tag)
+        canvas.create_image(x, y, image=shell_icon(name, size), tags=tags)
+        canvas.create_text(x, y + size // 2 + 4, text=name, anchor="n", width=100,
+                           justify="center", fill="white", font=("Segoe UI", 9), tags=tags)
+        last = {}
+        def press(event, last=last):
+            last.update(x=event.x, y=event.y, moved=False)
+        def drag(event, tag=tag, last=last):
+            canvas.move(tag, event.x - last["x"], event.y - last["y"])
+            last.update(x=event.x, y=event.y, moved=True)
+        def release(_event, tag=tag, last=last):
+            if last.get("moved"):
+                image_item = canvas.find_withtag(tag)[0]
+                desktop_layout.setdefault("positions", {})[tag] = canvas.coords(image_item)
+                save_layout()
+        canvas.tag_bind(tag, "<ButtonPress-1>", press)
+        canvas.tag_bind(tag, "<B1-Motion>", drag)
+        canvas.tag_bind(tag, "<ButtonRelease-1>", release)
+        canvas.tag_bind(tag, "<Double-Button-1>", lambda _e, run=action: run())
+
+def arrange_icons():
+    desktop_layout.pop("positions", None)
+    save_layout()
+    draw_desktop_icons()
+
+def toggle_icon_size():
+    desktop_layout["large"] = not desktop_layout.get("large")
+    arrange_icons()
+
+def open_windows():
+    return [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)
+            and not w.overrideredirect() and w.state() != "withdrawn"]
+
+def toggle_window(window):
+    try:
+        if window.state() == "iconic":
+            window.deiconify()
+            window.lift()
+            window.focus_force()
+        else:
+            window.iconify()
+    except tk.TclError:
+        window.lift()
+
+def show_desktop():
+    for window in open_windows():
+        try:
+            window.iconify()
+        except tk.TclError:
+            pass
+
+running_state = {"seen": None}
+
+def refresh_taskbar():
+    """Show one taskbar button for each open window."""
+    windows = open_windows()
+    seen = [(str(w), w.title()) for w in windows]
+    if seen != running_state["seen"]:
+        running_state["seen"] = seen
+        for child in running_bar.winfo_children():
+            child.destroy()
+        for window in windows[:10]:
+            title = window.title() or "Window"
+            name = next((n for n, _ in DESKTOP_APPS if n.lower() in title.lower()), title)
+            tk.Button(running_bar, image=shell_icon(name, 28), text="▬", compound="top",
+                      font=("Segoe UI", 5), command=lambda w=window: toggle_window(w),
+                      **{**taskbar_button_style, "fg": "#60cdff"}).pack(side="left", padx=2)
+
+def watch_windows():
+    refresh_taskbar()
+    root.after(700, watch_windows)
+
+def build_taskbar():
+    for child in taskbar_center.winfo_children():
+        if child not in (start_btn, search_btn, running_bar):
+            child.destroy()
+    if find_icon("start"):
+        start_btn.configure(image=shell_icon("start", 32))
+    else:
+        start_btn.configure(image="")
+    for name, action in (("File Explorer", open_file_explorer), ("Browser", open_browser),
+                         ("Notepad", open_notepad), ("Settings", open_settings)):
+        tk.Button(taskbar_center, image=shell_icon(name, 32), command=action,
+                  **taskbar_button_style).pack(side="left", padx=4, before=running_bar)
+
+def refresh_shell():
+    ICON_CACHE.clear()
+    running_state["seen"] = None
+    draw_desktop_icons()
+    build_taskbar()
+    refresh_taskbar()
+
+def notify(title, message):
+    """Windows-style pop-up, also kept in the notification panel."""
+    NOTIFICATIONS.insert(0, f"{title}: {message}")
+    del NOTIFICATIONS[5:]
+    toast = tk.Frame(root, bg=UI["surface"], padx=16, pady=12,
+                     highlightthickness=1, highlightbackground=UI["accent"])
+    tk.Label(toast, text=title, bg=UI["surface"], font=("Segoe UI", 10, "bold")).pack(anchor="w")
+    tk.Label(toast, text=message, bg=UI["surface"], wraplength=280,
+             justify="left").pack(anchor="w")
+    toast.place(relx=1, rely=1, x=-14, y=-70, anchor="se")
+    root.after(5000, toast.destroy)
+
+def welcome_when_signed_in():
+    if desktop_authenticated and not boot_state["booting"]:
+        notify(f"Welcome, {desktop_user or 'Guest'}",
+               "Double-click an icon to open it. Right-click the desktop to personalize.")
+    else:
+        root.after(500, welcome_when_signed_in)
+
+running_bar = tk.Frame(taskbar_center, bg=UI["navy"])
+running_bar.pack(side="left", padx=(8, 0))
+tk.Button(system_tray, text="▕", command=show_desktop,
+          **taskbar_button_style).pack(side="left", fill="y")
+refresh_shell()
+watch_windows()
+root.after(1000, welcome_when_signed_in)
+
 # Project boot setup. This is a simulated firmware-style screen for this app;
 # it does not change Windows or the computer's real BIOS/UEFI settings.
 BOOT_SETTINGS_SCHEMA = 3
@@ -5313,6 +5548,7 @@ boot_card.place(relx=0.5, rely=0.5, anchor="center")
 boot_title = tk.Label(boot_card, text="Tkinter OS", font=("Segoe UI", 25, "bold"),
                       fg=boot_theme["text"], bg=boot_theme["card"])
 boot_title.pack(pady=(8, 4))
+add_logo(boot_card, boot_theme["card"], boot_title)
 boot_status_text = f"Starting · {boot_settings['performance_profile']} profile"
 if boot_settings["secure_boot_enabled"]:
     boot_status_text += " · Secure Boot simulated"
