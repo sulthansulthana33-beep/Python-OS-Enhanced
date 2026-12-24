@@ -1,0 +1,22 @@
+Drop images here using these names, e.g. logo.png or paint.png
+Types: .png .ico .jpg .jpeg .webp .bmp .gif
+
+logo (boot and sign-in screens)
+start (Start button)
+file_explorer  (File Explorer)
+browser  (Browser)
+app_store  (App Store)
+music_player  (Music Player)
+local_ai_assistant  (Local AI Assistant)
+calculator  (Calculator)
+notepad  (Notepad)
+paint  (Paint)
+snake_game  (Snake Game)
+task_manager  (Task Manager)
+project_shell  (Project Shell)
+system_info  (System Info)
+settings  (Settings)
+security_center  (Security Center)
+amazon  (Amazon)
+icon_manager  (Icon Manager)
+power_options  (Power Options)
