@@ -1,3 +1,4 @@
+import colorsys
 import csv
 import json
 import math
@@ -26,23 +27,39 @@ PROJECT_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 #        "Any extra label": "any extra information",
 #    },
 
-SPEC_FIELDS = ("Architecture", "Cores", "Memory", "Memory type", "Bus width",
+SPEC_FIELDS = ("Architecture", "Cores","AI Cores" "Memory", "Memory type", "Bus width",
                "Base clock (MHz)", "Boost clock (MHz)", "Power (W)",
                "Outputs", "Release year")
 
 GPU_DETAILS = {
     # Example values (made up). Change them to your own.
     "BlueForce AGX 190": {
-        "Architecture": "Nswift Nova", "Cores": "12288", "Memory": "24 GB",
-        "Memory type": "GDDR6X", "Bus width": "384-bit",
+        "Architecture": "Nswift Nova", "Cores": "22288", "Memory": "32GB","AI Cores": "512 AI Cores",
+        "Memory type": "GDDR7", "Bus width": "512-bit",
         "Base clock (MHz)": 2100, "Boost clock (MHz)": 2600,
-        "Power (W)": "350", "Outputs": "3x DisplayPort, 1x HDMI",
+        "Power (W)": "600", "Outputs": "3x DisplayPort, 1x HDMI",
         "Release year": "2026", "Cooling": "Triple fan",
     },
     "W3000": {
         "Architecture": "Nswift Nova W", "Memory": "48 GB",
         "Best for": "Workstation rendering",
     },
+    "BlueForce AGX 180": {
+                "Architecture": "Nswift Nova", "Cores": "18288", "Memory": "24 GB","AI Cores": "480 AI Cores",
+                "Memory type": "GDDR7", "Bus width": "256-bit",
+                "Base clock (MHz)": 2100, "Boost clock (MHz)": 2700,
+                "Power (W)": "600", "Outputs": "3x DisplayPort, 1x HDMI",
+                "Release year": "2026", "Cooling": "Triple fan",
+    },
+    "BlueForce AGX 170":{
+                "Architecture": "Nswift Nova", "Cores": "12800", "Memory": "24 GB","AI Cores": "420 AI Cores",
+                "Memory type": "GDDR7", "Bus width": "256-bit",
+                "Base clock (MHz)": 2100, "Boost clock (MHz)": 2690,
+                "Power (W)": "545", "Outputs": "3x DisplayPort, 1x HDMI",
+                "Release year": "2026", "Cooling": "Triple fan",
+
+    }
+
 }
 
 
@@ -549,7 +566,7 @@ def build_3d_page(tab, model):
 DEFAULTS = {**SETTINGS, "core": 0, "memory": 0, "power": 100,
             "curve": [30, 35, 55, 80, 100]}  # fan % at CURVE_TEMPS
 CURVE_TEMPS = (30, 45, 60, 75, 90)
-_saved = {"profiles": {}, "scores": []}
+_saved = {"profiles": {}, "scores": [], "apps": {}, "driver": "1.0.0"}
 
 
 def settings_file():
@@ -585,7 +602,10 @@ def load_settings():
             data = json.load(file)
         SETTINGS.update(clean_settings(data["current"]))
         _saved["profiles"] = dict(data["profiles"])
-        _saved["scores"] = [int(s) for s in data["scores"]][-5:]
+        _saved["scores"] = [s for s in data["scores"] if isinstance(s, dict)
+                            and {"gpu", "score", "when"} <= s.keys()][-20:]
+        _saved["apps"] = dict(data.get("apps", {}))
+        _saved["driver"] = str(data.get("driver", "1.0.0"))
     except (OSError, ValueError, KeyError, TypeError):
         SETTINGS.update(clean_settings(SETTINGS))
 
@@ -615,6 +635,164 @@ def slider(parent, title, key, low, high):
                      command=lambda v: SETTINGS.update({key: int(float(v))}))
     scale.set(SETTINGS[key])
     scale.pack(anchor="w")
+
+
+# Option lists for "Manage 3D"; the first choice is the default
+OPTIONS_3D = {
+    "Anti-aliasing": ("Application", "Off", "2x", "4x", "8x"),
+    "Anisotropic filtering": ("Application", "Off", "4x", "8x", "16x"),
+    "Texture quality": ("Quality", "High quality", "Performance"),
+    "Upscaling": ("Off", "Quality", "Balanced", "Performance"),
+    "Low latency": ("Off", "On", "Ultra"),
+    "Max frame rate": ("Unlimited", "60 FPS", "120 FPS", "144 FPS"),
+}
+PROGRAMS = ("All programs", "Snake Game", "Paint", "Music Player", "Browser")
+# Version: release notes (all simulated)
+DRIVERS = {"1.2.0": "Adds upscaling profiles and lower latency.",
+           "1.1.0": "Better fan control and benchmark fixes.",
+           "1.0.0": "First release."}
+
+
+def reference_score(model):
+    # estimate for stock clocks on the Balanced power mode
+    return int(GPU_FPS.get(model, DEFAULT_FPS) * 50 * MODES["Balanced"][2])
+
+
+def build_manage_3d(tab):
+    top = tk.Frame(tab, bg=BG)
+    top.pack(anchor="w")
+    text(top, "Settings for", color=GREY).pack(side="left", padx=(0, 10))
+    rows = tk.Frame(tab, bg=BG)
+
+    def show_program(program):
+        for child in rows.winfo_children():
+            child.destroy()
+        stored = _saved["apps"].setdefault(program, {})
+        for i, (name, values) in enumerate(OPTIONS_3D.items()):
+            text(rows, name).grid(row=i, column=0, sticky="w", padx=(0, 20))
+
+            def change(value, key=name):
+                stored[key] = value
+                save_settings()
+
+            current = stored.get(name, values[0])
+            dropdown(rows, values, current, change, 16).grid(row=i, column=1, pady=3)
+
+    def restore():
+        _saved["apps"].pop(chosen.variable.get(), None)
+        show_program(chosen.variable.get())
+        save_settings()
+
+    chosen = dropdown(top, PROGRAMS, PROGRAMS[0], show_program, 18)
+    chosen.pack(side="left")
+    rows.pack(anchor="w", pady=14)
+    button(tab, "Restore defaults", restore, False).pack(anchor="w")
+    text(tab, "Saved per program. Simulated: programs are not changed.",
+         10, GREY).pack(anchor="w", pady=10)
+    show_program(PROGRAMS[0])
+
+
+def build_color(tab):
+    preview = tk.Canvas(tab, width=480, height=90, bg=BG, highlightthickness=0)
+    preview.pack(anchor="w")
+    values = {"Brightness": 50, "Contrast": 50, "Gamma": 100, "Vibrance": 50}
+    scales = []
+
+    def draw(_value=None):
+        if len(scales) < 4:
+            return
+        bright, contrast, gamma, vivid = (s.get() for s in scales)
+        preview.delete("all")
+        for i in range(12):
+            hue, light, sat = colorsys.rgb_to_hls(
+                *colorsys.hsv_to_rgb(i / 12, 0.7, 0.8))
+            rgb = colorsys.hls_to_rgb(hue, light, min(1, sat * vivid / 50))
+            out = []
+            for c in rgb:
+                c = (c - 0.5) * (contrast / 50) + 0.5 + (bright - 50) / 100
+                out.append(int(255 * max(0, min(1, c)) ** (100 / gamma)))
+            preview.create_rectangle(i * 40, 0, i * 40 + 40, 90, outline="",
+                                     fill="#%02x%02x%02x" % tuple(out))
+
+    for name, start in values.items():
+        text(tab, name, 10, GREY).pack(anchor="w", pady=(4, 0))
+        scale = tk.Scale(tab, from_=30 if name == "Gamma" else 0,
+                         to=280 if name == "Gamma" else 100, orient="horizontal",
+                         length=470, bg=BG, fg=WHITE, troughcolor=LINE,
+                         highlightthickness=0, bd=0, command=draw)
+        scale.set(start)
+        scale.pack(anchor="w")
+        scales.append(scale)
+
+    def reset():
+        for scale, start in zip(scales, values.values()):
+            scale.set(start)
+        draw()
+
+    button(tab, "Reset colour", reset, False).pack(anchor="w", pady=8)
+    text(tab, "Changes this preview only, not your screen.", 10, GREY).pack(anchor="w")
+    draw()
+
+
+def build_games(tab, model):
+    fps = GPU_FPS.get(model, DEFAULT_FPS)
+    preset = "Ultra" if fps >= 250 else "High" if fps >= 150 else "Medium"
+    text(tab, f"Recommended for {model}: {preset}", color=GREY).pack(anchor="w")
+    for name in PROGRAMS[1:]:
+        row = tk.Frame(tab, bg=CARD, padx=12, pady=8)
+        row.pack(fill="x", pady=4)
+        done = "Optimised" in _saved["apps"].get(name, {}).values()
+        state = text(row, f"{name}: {'optimised' if done else 'not optimised'}")
+        state.pack(side="left")
+
+        def optimise(program=name, label=state):
+            _saved["apps"].setdefault(program, {}).update({
+                "Preset": "Optimised", "Anti-aliasing":
+                "8x" if preset == "Ultra" else "4x" if preset == "High" else "2x"})
+            label.configure(text=f"{program}: optimised")
+            save_settings()
+
+        button(row, "Optimise", optimise, False).pack(side="right")
+
+
+def build_drivers(tab, page):
+    current = text(tab, "", 13, bold=True)
+    current.pack(anchor="w")
+    note = text(tab, "", color=GREY)
+    note.pack(anchor="w", pady=6)
+    progress = meter(tab, 420, 10)
+    progress.pack(anchor="w", pady=6)
+    clean = {"on": False}
+    toggle(tab, "Clean install (resets 3D program settings)", False,
+           lambda v: clean.update(on=v)).pack(anchor="w", pady=6)
+    busy = {"on": False}
+
+    def refresh():
+        current.configure(text=f"Nswift Driver {_saved['driver']} (simulated)")
+
+    def install(version, step=0):
+        if not progress.winfo_exists() or (step == 0 and busy["on"]):
+            return
+        busy["on"] = True
+        progress.set(step)
+        note.configure(text=f"Installing {version}... {step}%")
+        if step < 100:
+            page.after(100, lambda: install(version, step + 5))
+            return
+        busy["on"] = False
+        _saved["driver"] = version
+        if clean["on"]:
+            _saved["apps"].clear()
+        save_settings()
+        refresh()
+        note.configure(text=f"Version {version} installed.")
+
+    for version, notes in DRIVERS.items():
+        row = tk.Frame(tab, bg=CARD, padx=12, pady=8)
+        row.pack(fill="x", pady=4)
+        text(row, f"{version}   {notes}", 10).pack(side="left")
+        button(row, "Install", lambda v=version: install(v), False).pack(side="right")
+    refresh()
 
 
 def build_control_panel(page, series, model, on_back, start="Performance"):
@@ -654,17 +832,17 @@ def build_control_panel(page, series, model, on_back, start="Performance"):
         links[name].configure(bg=CARD, fg=GREEN)
 
     for group, names in (
-            ("Monitor", ("Performance", "Benchmark", "System info")),
+            ("Monitor", ("Performance", "Benchmark", "System info", "Games")),
             ("Tune", ("Overclocking", "Fan curve", "Power and cooling",
-                      "3D settings", "Display")),
+                      "Manage 3D", "3D settings", "Display", "Colour")),
             ("Manage", ("Profiles", "Drivers"))):
         text(sidebar, group, 9, GREY, True).pack(anchor="w", padx=16, pady=(8, 2))
         for name in names:
             tabs[name] = tk.Frame(body, bg=BG)
             text(tabs[name], name, 18, bold=True).pack(anchor="w", pady=(0, 10))
             links[name] = tk.Label(sidebar, text=name, anchor="w", bg=SIDE,
-                                   fg=GREY, font=font(11, True), padx=22,
-                                   pady=5, cursor="hand2")
+                                   fg=GREY, font=font(10, True), padx=22,
+                                   pady=2, cursor="hand2")
             links[name].pack(fill="x")
             links[name].bind("<Button-1>", lambda _e, n=name: show(n))
 
@@ -719,12 +897,30 @@ def build_control_panel(page, series, model, on_back, start="Performance"):
     progress.pack(anchor="w", pady=10)
     button(bench, "Start benchmark",
            lambda: stress["left"] or stress.update(left=10)).pack(anchor="w")
-    scores = text(bench, "", justify="left")
-    scores.pack(anchor="w", pady=18)
+    scores = tk.Text(bench, bg=CARD, fg=WHITE, font=font(10), relief="flat",
+                     width=68, height=15, padx=12, pady=8, tabs=(40, 260))
+    scores.tag_configure("mine", foreground=GREEN)
+    scores.pack(anchor="w", pady=12)
 
     def list_scores():
-        scores.configure(text="Recent scores\n" + ("\n".join(
-            f"{s:,}" for s in reversed(_saved["scores"])) or "No runs yet"))
+        best = {}
+        for run in _saved["scores"]:
+            best[run["gpu"]] = max(run["score"], best.get(run["gpu"], 0))
+        every = [m for group in NSWIFT_GPU_DATABASE.values() for m in group]
+        table = sorted(((best.get(m, reference_score(m)), m) for m in every),
+                       reverse=True)
+        rank = [m for _, m in table].index(model) + 1 if model in every else "-"
+        scores.configure(state="normal")
+        scores.delete("1.0", "end")
+        scores.insert("end", f"Your {model} ranks {rank} of {len(table)}\n", "mine")
+        for run in reversed(_saved["scores"][-3:]):
+            scores.insert("end", f"{run['when']}: {run['gpu']} scored "
+                                 f"{run['score']:,}\n")
+        scores.insert("end", "\nRanking (* = measured here, others estimated)\n")
+        for place, (score, name) in enumerate(table, 1):
+            scores.insert("end", f"{place}\t{name}{' *' if name in best else ''}"
+                                 f"\t{score:,}\n", "mine" if name == model else "")
+        scores.configure(state="disabled")
 
     list_scores()
 
@@ -859,17 +1055,10 @@ def build_control_panel(page, series, model, on_back, start="Performance"):
     button(row, "Apply profile", apply_profile).pack(side="left")
     button(row, "Delete profile", delete_profile, False).pack(side="left", padx=8)
 
-    drivers = tabs["Drivers"]
-    text(drivers, "Nswift Driver 1.0.0 (simulated)", 13, bold=True).pack(anchor="w")
-    result = text(drivers, "Installation simulation completed", color=GREY)
-    result.pack(anchor="w", pady=(4, 16))
-
-    def check_updates():
-        result.configure(text="Checking (simulated)...")
-        page.after(1500, lambda: result.winfo_exists() and result.configure(
-            text="You have the latest simulated driver."))
-
-    button(drivers, "Check for updates", check_updates).pack(anchor="w")
+    build_drivers(tabs["Drivers"], page)
+    build_manage_3d(tabs["Manage 3D"])
+    build_color(tabs["Colour"])
+    build_games(tabs["Games"], model)
 
     heat = {"temp": float(MODES[SETTINGS["mode"]][1])}
 
@@ -908,8 +1097,10 @@ def build_control_panel(page, series, model, on_back, start="Performance"):
             if not stress["left"]:
                 score = int(GPU_FPS.get(model, DEFAULT_FPS) * 50 * clock / boost
                             * (1 + SETTINGS["memory"] / 20000))
-                _saved["scores"] = (_saved["scores"] + [score])[-5:]
-                outcome.configure(text=f"Score: {score:,}")
+                _saved["scores"] = (_saved["scores"] + [{
+                    "gpu": model, "score": score,
+                    "when": time.strftime("%d %b %H:%M")}])[-20:]
+                outcome.configure(text=f"{model} scored {score:,}")
                 list_scores()
                 save_settings()
         if not paused["on"]:
