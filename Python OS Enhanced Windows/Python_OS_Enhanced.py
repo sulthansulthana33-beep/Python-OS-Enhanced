@@ -1891,117 +1891,469 @@ def shutdown(event=None):
     shut_win.after(2000, root.quit)
 #Paint App
 def open_paint():
-    paint_win = tk.Toplevel(root)
-    paint_win.title("Tkinter Paint")
-    paint_win.geometry("800x600")
-    paint_win.configure(bg=UI["background"])
+    """Windows Paint-inspired raster editor, integrated with Tkinter OS."""
+    from PIL import ImageDraw, ImageFont, ImageOps, ImageFilter, ImageEnhance
+    import colorsys, math, random
 
-    canvas = tk.Canvas(paint_win, bg="white", width=780, height=500)
-    canvas.pack(pady=10)
+    win = tk.Toplevel(root)
+    win.title("Untitled - Paint")
+    win.geometry("1150x760")
+    win.minsize(780, 530)
+    win.configure(bg="#f1f4f9")
+    bg, white, blue = "#f1f4f9", "#ffffff", "#0078d4"
+    state = {"tool": "Pencil", "color": "#111827", "secondary": "#ffffff",
+             "size": 4, "fill": False, "zoom": 1.0, "path": None,
+             "dirty": False, "start": None, "last": None, "before": None,
+             "image": Image.new("RGB", (1100, 680), "white"),
+             "undo": [], "redo": [], "preview": None}
+    tools = ["Pencil", "Brush", "Eraser", "Fill", "Picker", "Text", "Line",
+             "Rectangle", "Ellipse", "Rounded rectangle", "Triangle", "Select", "Diamond", "Pentagon", "Hexagon", "Star", "Arrow", "Heart", "Spray", "Marker", "Calligraphy", "Airbrush"]
+    palette = ["#000000", "#7f7f7f", "#880015", "#ed1c24", "#ff7f27",
+               "#fff200", "#22b14c", "#00a2e8", "#3f48cc", "#a349a4",
+               "#ffffff", "#c3c3c3", "#b97a57", "#ffaec9", "#ffc90e",
+               "#efe4b0", "#b5e61d", "#99d9ea", "#7092be", "#c8bfe7"]
 
-    brush_color = "black"
-    brush_size = 5
-    current_tool = "brush"
-    start_x, start_y = None, None
-    shape_id = None
+    menu = tk.Menu(win)
+    file_menu = tk.Menu(menu, tearoff=0)
+    edit_menu = tk.Menu(menu, tearoff=0)
+    menu.add_cascade(label="File", menu=file_menu)
+    menu.add_cascade(label="Edit", menu=edit_menu)
+    image_menu = tk.Menu(menu, tearoff=0)
+    menu.add_cascade(label="Image", menu=image_menu)
+    win.config(menu=menu)
 
-    def choose_color():
-        nonlocal brush_color
-        color = colorchooser.askcolor(parent=paint_win)[1]
-        if color:
-            brush_color = color
+    ribbon = tk.Frame(win, bg=white, padx=12, pady=10)
+    ribbon.pack(fill="x")
+    tk.Label(ribbon, text="Paint", bg=white, fg="#1b2a41",
+             font=("Segoe UI", 19, "bold")).pack(side="left", padx=(2, 18))
+    tool_frame = tk.LabelFrame(ribbon, text="Tools and shapes", bg=white,
+                               fg="#526173", font=("Segoe UI", 9))
+    tool_frame.pack(side="left", fill="y", padx=5)
+    tool_buttons = {}
+    def choose_tool(name):
+        state["tool"] = name
+        for key, button in tool_buttons.items():
+            button.config(bg="#dbeafe" if key == name else white,
+                          fg="#0758a5" if key == name else "#202b3a")
+        status_var.set(f"{name} selected")
+    for index, name in enumerate(tools):
+        button = tk.Button(tool_frame, text=name, width=13, relief="flat",
+                           bg=white, cursor="hand2", font=("Segoe UI", 9),
+                           command=lambda n=name: choose_tool(n))
+        button.grid(row=index // 4, column=index % 4, padx=2, pady=2, sticky="ew")
+        tool_buttons[name] = button
 
+    options = tk.LabelFrame(ribbon, text="Options", bg=white, fg="#526173")
+    options.pack(side="left", padx=8, fill="y")
+    tk.Label(options, text="Size", bg=white).pack(anchor="w", padx=8)
+    size_var = tk.IntVar(value=4)
+    tk.Scale(options, from_=1, to=40, variable=size_var, orient="horizontal",
+             showvalue=True, bg=white, highlightthickness=0, length=120,
+             command=lambda value: state.update(size=int(float(value)))).pack(padx=6)
+    fill_var = tk.BooleanVar(value=False)
+    tk.Checkbutton(options, text="Filled shapes", variable=fill_var, bg=white,
+                   command=lambda: state.update(fill=fill_var.get())).pack(anchor="w", padx=8)
+
+    colors = tk.LabelFrame(ribbon, text="Colors", bg=white, fg="#526173")
+    colors.pack(side="left", padx=6, fill="y")
+    current_color = tk.Label(colors, text="Color 1", bg=state["color"], fg="white",
+                             width=9, height=2, relief="solid", bd=1)
+    current_color.grid(row=0, column=0, rowspan=2, padx=7)
+    def set_color(value):
+        state["color"] = value
+        current_color.configure(bg=value, fg="black" if value.lower() in ("#ffffff", "#fff200") else "white")
+    for index, color in enumerate(palette):
+        tk.Button(colors, bg=color, width=2, height=1, bd=1, relief="solid",
+                  command=lambda c=color: set_color(c)).grid(
+                      row=index // 10, column=1 + index % 10, padx=1, pady=1)
+    def color_wheel():
+        dialog = tk.Toplevel(win)
+        dialog.title("Color wheel")
+        dialog.geometry("330x390")
+        dialog.resizable(False, False)
+        dialog.transient(win)
+        wheel = Image.new("RGB", (260, 260), "#eeeeee")
+        pixels = wheel.load()
+        for yy in range(260):
+            for xx in range(260):
+                dx, dy = xx - 130, yy - 130
+                radius = math.hypot(dx, dy) / 126
+                if radius <= 1:
+                    hue = (math.atan2(dy, dx) / (2 * math.pi)) % 1
+                    rgb = colorsys.hsv_to_rgb(hue, radius, 1)
+                    pixels[xx, yy] = tuple(round(v * 255) for v in rgb)
+        photo = ImageTk.PhotoImage(wheel)
+        canvas = tk.Canvas(dialog, width=260, height=260, highlightthickness=0)
+        canvas.pack(pady=8)
+        canvas.create_image(0, 0, image=photo, anchor="nw")
+        canvas.photo = photo
+        brightness = tk.DoubleVar(value=100)
+        preview = tk.Label(dialog, text="Selected color", bg=state["color"], width=22, height=2)
+        preview.pack()
+        def pick(event=None):
+            xx, yy = event.x - 130, event.y - 130
+            radius = math.hypot(xx, yy) / 126
+            if radius > 1:
+                return
+            hue = (math.atan2(yy, xx) / (2 * math.pi)) % 1
+            rgb = colorsys.hsv_to_rgb(hue, min(1, radius), brightness.get() / 100)
+            color = "#%02x%02x%02x" % tuple(round(v * 255) for v in rgb)
+            set_color(color)
+            preview.config(bg=color)
+        canvas.bind("<Button-1>", pick)
+        canvas.bind("<B1-Motion>", pick)
+        tk.Scale(dialog, label="Brightness", from_=0, to=100, orient="horizontal",
+                 variable=brightness, length=250).pack()
+        tk.Button(dialog, text="Done", command=dialog.destroy).pack(pady=3)
+
+    def custom_color():
+        selected = colorchooser.askcolor(color=state["color"], parent=win)[1]
+        if selected:
+            set_color(selected)
+    tk.Button(colors, text="Edit colors", command=custom_color,
+              bg=white, relief="groove").grid(row=2, column=1, columnspan=5, pady=3)
+
+    tk.Button(colors, text="Color wheel", command=color_wheel,
+              bg="#dbeafe", relief="flat").grid(row=2, column=6, columnspan=5, pady=3)
+
+    actions = tk.Frame(win, bg="#e6ebf2", padx=12, pady=6)
+    actions.pack(fill="x")
+    workspace = tk.Frame(win, bg="#cbd3df")
+    workspace.pack(fill="both", expand=True)
+    board = tk.Canvas(workspace, bg="#dce2eb", highlightthickness=0)
+    hbar = ttk.Scrollbar(workspace, orient="horizontal", command=board.xview)
+    vbar = ttk.Scrollbar(workspace, orient="vertical", command=board.yview)
+    board.configure(xscrollcommand=hbar.set, yscrollcommand=vbar.set)
+    hbar.pack(side="bottom", fill="x")
+    vbar.pack(side="right", fill="y")
+    board.pack(side="left", fill="both", expand=True)
+    image_id = board.create_image(12, 12, anchor="nw")
+    footer = tk.Frame(win, bg=white, padx=12, pady=5)
+    footer.pack(side="bottom", fill="x")
+    status_var = tk.StringVar(value="Ready")
+    tk.Label(footer, textvariable=status_var, bg=white, fg="#44556a").pack(side="left")
+    size_label = tk.Label(footer, bg=white, fg="#44556a")
+    size_label.pack(side="right", padx=12)
+
+    def update_title():
+        name = os.path.basename(state["path"]) if state["path"] else "Untitled"
+        win.title(f"{'*' if state['dirty'] else ''}{name} - Paint")
+        size_label.config(text=f"{state['image'].width} x {state['image'].height} px  |  {int(state['zoom'] * 100)}%")
+
+    def render():
+        image = state["preview"] if state["preview"] is not None else state["image"]
+        zoom = state["zoom"]
+        target = (max(1, round(image.width * zoom)), max(1, round(image.height * zoom)))
+        display = image.resize(target, Image.Resampling.NEAREST if zoom > 1 else Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(display)
+        board.itemconfigure(image_id, image=photo)
+        board.photo = photo
+        board.configure(scrollregion=(0, 0, target[0] + 24, target[1] + 24))
+        update_title()
+
+    def remember():
+        state["undo"].append(state["image"].copy())
+        if len(state["undo"]) > 20:
+            state["undo"].pop(0)
+        state["redo"].clear()
+    def changed():
+        state["dirty"] = True
+        state["preview"] = None
+        render()
+    def undo(event=None):
+        if state["undo"]:
+            state["redo"].append(state["image"].copy())
+            state["image"] = state["undo"].pop()
+            changed()
+        return "break"
+    def redo(event=None):
+        if state["redo"]:
+            state["undo"].append(state["image"].copy())
+            state["image"] = state["redo"].pop()
+            changed()
+        return "break"
+    def confirm_discard():
+        return not state["dirty"] or messagebox.askyesno(
+            "Unsaved changes", "Discard the unsaved changes?", parent=win)
+    def new_file(event=None):
+        if not confirm_discard():
+            return "break"
+        state["image"] = Image.new("RGB", (1100, 680), "white")
+        state.update(path=None, dirty=False, preview=None, undo=[], redo=[])
+        render()
+        return "break"
+    def open_file(event=None):
+        if not confirm_discard():
+            return "break"
+        path = filedialog.askopenfilename(parent=win, title="Open picture",
+                   filetypes=[("Pictures", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"), ("All files", "*.*")])
+        if path:
+            try:
+                with Image.open(path) as source:
+                    if source.width * source.height > 30_000_000:
+                        raise ValueError("Image exceeds 30 megapixels")
+                    state["image"] = source.convert("RGB")
+                state.update(path=path, dirty=False, preview=None, undo=[], redo=[])
+                render()
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Open picture", str(exc), parent=win)
+        return "break"
+    def save_file(event=None, save_as=False):
+        path = state["path"]
+        if save_as or not path:
+            path = filedialog.asksaveasfilename(parent=win, title="Save picture",
+                defaultextension=".png", filetypes=[("PNG", "*.png"),
+                ("JPEG", "*.jpg"), ("Bitmap", "*.bmp")])
+        if path:
+            try:
+                state["image"].save(path)
+                state.update(path=path, dirty=False)
+                update_title()
+                status_var.set("Saved " + path)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Save picture", str(exc), parent=win)
+        return "break"
     def clear_canvas():
-        canvas.delete("all")
+        remember()
+        state["image"] = Image.new("RGB", state["image"].size, "white")
+        changed()
+    def resize_picture():
+        width = simpledialog.askinteger("Resize", "New width in pixels:", parent=win,
+                                        initialvalue=state["image"].width, minvalue=1, maxvalue=5000)
+        if width is None:
+            return
+        height = simpledialog.askinteger("Resize", "New height in pixels:", parent=win,
+                                         initialvalue=state["image"].height, minvalue=1, maxvalue=5000)
+        if height is None:
+            return
+        remember()
+        state["image"] = state["image"].resize((width, height), Image.Resampling.LANCZOS)
+        changed()
+    def zoom_by(factor):
+        state["zoom"] = max(.25, min(4.0, state["zoom"] * factor))
+        render()
 
-    # --- Freehand brush ---
-    def paint(event):
-        if current_tool == "brush":
-            x1, y1 = (event.x - brush_size), (event.y - brush_size)
-            x2, y2 = (event.x + brush_size), (event.y + brush_size)
-            canvas.create_oval(x1, y1, x2, y2, fill=brush_color, outline=brush_color)
+    for title, command in (("New", new_file), ("Open", open_file),
+                           ("Save", save_file), ("Save as", lambda: save_file(save_as=True)),
+                           ("Undo", undo), ("Redo", redo), ("Resize", resize_picture),
+                           ("Clear", clear_canvas), ("Zoom +", lambda: zoom_by(1.25)),
+                           ("Zoom -", lambda: zoom_by(.8))):
+        tk.Button(actions, text=title, bg=white, fg="#23344a", relief="flat",
+                  padx=12, pady=6, command=command).pack(side="left", padx=3)
+    for label, command in (("New", new_file), ("Open...", open_file),
+                           ("Save", save_file), ("Save As...", lambda: save_file(save_as=True))):
+        file_menu.add_command(label=label, command=command)
+    for label, command in (("Undo", undo), ("Redo", redo),
+                           ("Clear", clear_canvas), ("Resize...", resize_picture)):
+        edit_menu.add_command(label=label, command=command)
 
-    # --- Shapes ---
-    def start_shape(event):
-        nonlocal start_x, start_y, shape_id
-        start_x, start_y = event.x, event.y
+    def apply_image(name, operation):
+        remember()
+        try:
+            state["image"] = operation(state["image"].copy()).convert("RGB")
+        except Exception as exc:
+            state["undo"].pop()
+            messagebox.showerror("Paint", str(exc), parent=win)
+            return
+        changed()
+        status_var.set(name + " applied")
 
-        if current_tool == "line":
-            shape_id = canvas.create_line(start_x, start_y, event.x, event.y,
-                                          fill=brush_color, width=brush_size)
+    image_ops = [
+        ("Rotate right 90", lambda im: im.transpose(Image.Transpose.ROTATE_270)),
+        ("Rotate left 90", lambda im: im.transpose(Image.Transpose.ROTATE_90)),
+        ("Rotate 180", lambda im: im.transpose(Image.Transpose.ROTATE_180)),
+        ("Flip horizontal", ImageOps.mirror),
+        ("Flip vertical", ImageOps.flip),
+        ("Grayscale", ImageOps.grayscale),
+        ("Invert colors", ImageOps.invert),
+        ("Blur", lambda im: im.filter(ImageFilter.GaussianBlur(2))),
+        ("Sharpen", lambda im: im.filter(ImageFilter.UnsharpMask(radius=2, percent=180))),
+        ("Increase contrast", lambda im: ImageEnhance.Contrast(im).enhance(1.3)),
+        ("Increase brightness", lambda im: ImageEnhance.Brightness(im).enhance(1.2)),
+    ]
+    for name, operation in image_ops:
+        image_menu.add_command(label=name, command=lambda n=name, op=operation: apply_image(n, op))
+    image_menu.add_separator()
+    image_menu.add_command(label="Resize...", command=resize_picture)
+    image_menu.add_command(label="Select area, then Crop", command=lambda: choose_tool("Select"))
 
-        elif current_tool == "rectangle":
-            shape_id = canvas.create_rectangle(start_x, start_y, event.x, event.y,
-                                               outline=brush_color, width=brush_size)
+    def crop_selection():
+        box = state.get("selection")
+        if not box:
+            messagebox.showinfo("Crop", "Choose Select, then drag a rectangle on the image.", parent=win)
+            return
+        x1, y1, x2, y2 = box
+        if x2 <= x1 or y2 <= y1:
+            return
+        remember()
+        state["image"] = state["image"].crop((x1, y1, x2, y2))
+        state["selection"] = None
+        changed()
+        choose_tool("Pencil")
+    image_menu.add_command(label="Crop selection    Ctrl+Shift+X", command=crop_selection)
+    tk.Button(actions, text="Crop", bg=white, relief="flat", padx=10, pady=6,
+              command=crop_selection).pack(side="left", padx=3)
 
-        elif current_tool in ["oval", "circle"]:
-            shape_id = canvas.create_oval(start_x, start_y, event.x, event.y,
-                                          outline=brush_color, width=brush_size)
+    def coords(event):
+        x = round((board.canvasx(event.x) - 12) / state["zoom"])
+        y = round((board.canvasy(event.y) - 12) / state["zoom"])
+        return max(0, min(state["image"].width - 1, x)), max(0, min(state["image"].height - 1, y))
+    def draw_action(image, start, end, tool):
+        draw = ImageDraw.Draw(image)
+        color = "white" if tool == "Eraser" else state["color"]
+        width = state["size"] * (2 if tool in ("Brush", "Marker") else 1)
+        x1, y1 = start
+        x2, y2 = end
+        if tool in ("Spray", "Airbrush"):
+            radius = max(3, width * 3)
+            distance = max(1, int(math.hypot(x2-x1, y2-y1)))
+            for step in range(distance + 1):
+                cx = x1 + (x2-x1)*step/distance
+                cy = y1 + (y2-y1)*step/distance
+                for _ in range(max(5, width * (3 if tool == "Spray" else 7))):
+                    dx, dy = random.uniform(-radius, radius), random.uniform(-radius, radius)
+                    if dx*dx + dy*dy <= radius*radius:
+                        px, py = int(cx+dx), int(cy+dy)
+                        if 0 <= px < image.width and 0 <= py < image.height:
+                            draw.point((px, py), fill=color)
+        elif tool == "Calligraphy":
+            draw.line((x1, y1, x2, y2), fill=color, width=max(1, width//2))
+            for xx, yy in ((x1,y1), (x2,y2)):
+                draw.line((xx-width//2, yy+width//2, xx+width//2, yy-width//2), fill=color, width=2)
+        elif tool in ("Pencil", "Brush", "Eraser", "Marker"):
+            draw.line((x1, y1, x2, y2), fill=color, width=width, joint="curve")
+            r = max(1, width // 2)
+            draw.ellipse((x2-r, y2-r, x2+r, y2+r), fill=color)
+        elif tool == "Line":
+            draw.line((x1, y1, x2, y2), fill=color, width=width)
+        elif tool in ("Rectangle", "Ellipse", "Rounded rectangle"):
+            box = (min(x1,x2), min(y1,y2), max(x1,x2), max(y1,y2))
+            fill = color if state["fill"] else None
+            if tool == "Rectangle":
+                draw.rectangle(box, outline=color, fill=fill, width=width)
+            elif tool == "Ellipse":
+                draw.ellipse(box, outline=color, fill=fill, width=width)
+            else:
+                draw.rounded_rectangle(box, radius=min(25, (box[2]-box[0])//4,
+                                    (box[3]-box[1])//4), outline=color, fill=fill, width=width)
+        elif tool in ("Diamond", "Pentagon", "Hexagon", "Star", "Arrow", "Heart"):
+            left, right = sorted((x1, x2))
+            top, bottom = sorted((y1, y2))
+            cx, cy = (left+right)/2, (top+bottom)/2
+            rx, ry = max(1,(right-left)/2), max(1,(bottom-top)/2)
+            if tool == "Diamond":
+                vertices = [(cx,top),(right,cy),(cx,bottom),(left,cy)]
+            elif tool == "Arrow":
+                vertices = [(left,top+ry*.45),(cx,top+ry*.45),(cx,top),
+                            (right,cy),(cx,bottom),(cx,bottom-ry*.45),(left,bottom-ry*.45)]
+            elif tool == "Heart":
+                vertices = [(cx,bottom)]
+                for i in range(101):
+                    t = math.pi*2*i/100
+                    vertices.append((cx+rx*(16*math.sin(t)**3)/18,
+                                     cy-ry*(13*math.cos(t)-5*math.cos(2*t)-2*math.cos(3*t)-math.cos(4*t))/18))
+            else:
+                sides = {"Pentagon":5,"Hexagon":6,"Star":10}[tool]
+                vertices = []
+                for i in range(sides):
+                    theta = -math.pi/2 + 2*math.pi*i/sides
+                    factor = .45 if tool == "Star" and i%2 else 1
+                    vertices.append((cx+rx*factor*math.cos(theta),cy+ry*factor*math.sin(theta)))
+            draw.polygon(vertices, fill=color if state["fill"] else None)
+            draw.line(vertices+[vertices[0]], fill=color, width=width, joint="curve")
+        elif tool == "Triangle":
+            vertices = [(x1+x2)//2, min(y1,y2)], [min(x1,x2), max(y1,y2)], [max(x1,x2), max(y1,y2)]
+            draw.polygon(vertices, fill=color if state["fill"] else None)
+            draw.line(vertices + [vertices[0]], fill=color, width=width, joint="curve")
 
-        elif current_tool == "star":
-            x, y = start_x, start_y
-            points = [x, y-30, x+10, y-10, x+30, y-10,
-                      x+15, y+5, x+20, y+30,
-                      x, y+15, x-20, y+30,
-                      x-15, y+5, x-30, y-10,
-                      x-10, y-10]
-            shape_id = canvas.create_polygon(points, outline=brush_color,
-                                             fill="", width=brush_size)
+    def press(event):
+        point = coords(event)
+        state["start"] = point
+        state["last"] = point
+        tool = state["tool"]
+        if tool == "Picker":
+            set_color("#%02x%02x%02x" % state["image"].getpixel(point))
+            choose_tool("Pencil")
+            state["start"] = None
+            return
+        if tool == "Text":
+            text = simpledialog.askstring("Text", "Enter text to place on the picture:", parent=win)
+            if text:
+                remember()
+                try:
+                    font = ImageFont.truetype("arial.ttf", max(12, state["size"] * 4))
+                except OSError:
+                    font = ImageFont.load_default()
+                ImageDraw.Draw(state["image"]).text(point, text, fill=state["color"], font=font)
+                changed()
+            state["start"] = None
+            return
+        remember()
+        state["before"] = state["image"].copy()
+        if tool == "Fill":
+            ImageDraw.floodfill(state["image"], point, state["color"], thresh=0)
+            changed()
+        elif tool in ("Pencil", "Brush", "Eraser", "Spray", "Marker", "Calligraphy", "Airbrush"):
+            draw_action(state["image"], point, point, tool)
+            changed()
 
-        elif current_tool == "parallelogram":
-            shape_id = canvas.create_polygon(start_x, start_y,
-                                             start_x+60, start_y,
-                                             start_x+100, start_y+40,
-                                             start_x+40, start_y+40,
-                                             outline=brush_color, fill="", width=brush_size)
+    def motion(event):
+        if state["start"] is None or state["tool"] in ("Fill", "Picker", "Text"):
+            return
+        point = coords(event)
+        tool = state["tool"]
+        if tool in ("Pencil", "Brush", "Eraser", "Spray", "Marker", "Calligraphy", "Airbrush"):
+            draw_action(state["image"], state["last"], point, tool)
+            state["last"] = point
+            changed()
+        else:
+            preview = state["before"].copy()
+            if tool == "Select":
+                from PIL import ImageDraw as _ImageDraw
+                x1, x2 = sorted((state["start"][0], point[0]))
+                y1, y2 = sorted((state["start"][1], point[1]))
+                _ImageDraw.Draw(preview).rectangle((x1, y1, x2, y2), outline="#0078d4", width=2)
+            else:
+                draw_action(preview, state["start"], point, tool)
+            state["preview"] = preview
+            render()
 
-        elif current_tool == "rhombus":
-            shape_id = canvas.create_polygon(start_x, start_y-40,
-                                             start_x+40, start_y,
-                                             start_x, start_y+40,
-                                             start_x-40, start_y,
-                                             outline=brush_color, fill="", width=brush_size)
+    def release(event):
+        if state["start"] is None:
+            return
+        tool = state["tool"]
+        if tool == "Select":
+            p1, p2 = state["start"], coords(event)
+            x1, x2 = sorted((p1[0], p2[0]))
+            y1, y2 = sorted((p1[1], p2[1]))
+            state["selection"] = (x1, y1, min(x2 + 1, state["image"].width),
+                                  min(y2 + 1, state["image"].height))
+            status_var.set("Area selected. Click Crop to keep it.")
+            state["preview"] = None
+            render()
+        elif tool in ("Line", "Rectangle", "Ellipse", "Rounded rectangle", "Triangle", "Diamond", "Pentagon", "Hexagon", "Star", "Arrow", "Heart"):
+            state["image"] = state["before"].copy()
+            draw_action(state["image"], state["start"], coords(event), tool)
+            changed()
+        state.update(start=None, last=None, before=None, preview=None)
 
-        elif current_tool == "bucket":
-            canvas.create_rectangle(0, 0, 780, 500, fill=brush_color, outline=brush_color)
+    board.bind("<ButtonPress-1>", press)
+    board.bind("<B1-Motion>", motion)
+    board.bind("<ButtonRelease-1>", release)
+    win.bind("<Control-n>", new_file)
+    win.bind("<Control-o>", open_file)
+    win.bind("<Control-s>", save_file)
+    win.bind("<Control-Shift-S>", lambda event: save_file(event, save_as=True))
+    win.bind("<Control-z>", undo)
+    win.bind("<Control-y>", redo)
+    win.bind("<Control-Shift-X>", lambda event: crop_selection())
+    def close():
+        if confirm_discard():
+            win.destroy()
+    win.protocol("WM_DELETE_WINDOW", close)
+    choose_tool("Pencil")
+    render()
 
-    def draw_shape(event):
-        nonlocal shape_id
-        if shape_id:
-            if current_tool == "line":
-                canvas.coords(shape_id, start_x, start_y, event.x, event.y)
-            elif current_tool in ["rectangle", "oval", "circle"]:
-                canvas.coords(shape_id, start_x, start_y, event.x, event.y)
-
-    def finish_shape(event):
-        nonlocal shape_id
-        shape_id = None
-
-    # Bindings
-    canvas.bind("<B1-Motion>", paint)
-    canvas.bind("<ButtonPress-1>", start_shape)
-    canvas.bind("<B1-Motion>", draw_shape, add="+")
-    canvas.bind("<ButtonRelease-1>", finish_shape)
-
-    # Toolbar
-    toolbar = tk.Frame(paint_win, bg=UI["background"])
-    toolbar.pack(fill="x")
-
-    tk.Button(toolbar, text="Brush", command=lambda: set_tool("brush")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Line", command=lambda: set_tool("line")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Rectangle", command=lambda: set_tool("rectangle")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Oval", command=lambda: set_tool("oval")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Circle", command=lambda: set_tool("circle")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Star", command=lambda: set_tool("star")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Parallelogram", command=lambda: set_tool("parallelogram")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Rhombus", command=lambda: set_tool("rhombus")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Bucket", command=lambda: set_tool("bucket")).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Choose Color", command=choose_color).pack(side="left", padx=5, pady=5)
-    tk.Button(toolbar, text="Clear", command=clear_canvas).pack(side="left", padx=5, pady=5)
-
-    def set_tool(tool):
-        nonlocal current_tool
-        current_tool = tool
 
 def open_device_manager():
     """Open the simulated Nswift Device Manager inside Tkinter OS."""
@@ -4459,7 +4811,7 @@ def open_browser():
     frame.pack(pady=20)
     google_icon = ImageTk.PhotoImage(load_image(
         bundled_asset("google_logo.png"), (42, 42), "#ffffff"))
-
+    Youtube_icon = ImageTk.PhotoImage(load_image(bundled_asset("Youtube_logo.png"),(42,42),"#ffffff"))
     tk.Button(
         frame,
         text="Google", image=google_icon, compound="top",
@@ -4469,7 +4821,7 @@ def open_browser():
 
     tk.Button(
         frame,
-        text="YouTube",
+        text="YouTube",image=Youtube_icon,compound="top",
         command=lambda: webbrowser.open("https://youtube.com")
     ).pack(side="left", padx=5)
 
